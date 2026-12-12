@@ -76,7 +76,8 @@ function apply(): void {
   const modelSpec = getModel(modelId.value);
   const deviceSpec = getDevice(devices.value[0]);
   const topologySpec = getTopology(topologyId.value);
-  let parallel = scenario.snapshot.parallel;
+  let parallel = { ...scenario.snapshot.parallel };
+  if (modelSpec?.ffn === "dense" && parallel.ep > 1) parallel.ep = 1;
   if (topologySpec && worldSize(parallel) > topologySpec.cards) parallel = safeParallel;
   if (modelSpec && deviceSpec && topologySpec) {
     try {

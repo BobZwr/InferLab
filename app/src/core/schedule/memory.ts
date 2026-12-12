@@ -64,7 +64,8 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
         localQ * dq * model.hidden;
     } else {
       weightElements +=
-        model.hidden * (localQ * dq + 2 * localKv * dq) + localQ * dq * model.hidden;
+        model.hidden * ((model.qGate ? 2 : 1) * localQ * dq + 2 * localKv * dq) +
+        localQ * dq * model.hidden;
     }
     if (kind === "moe" && model.ffn === "moe") {
       weightElements += model.hidden * model.experts;
@@ -108,7 +109,7 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
   const fullQkv =
     model.attention === "MLA" && mla
       ? Math.max(mla.kvLoraRank + mla.ropeDim, localQ * dq)
-      : localQ * dq + 2 * localKv * dq;
+      : (model.qGate ? 2 : 1) * localQ * dq + 2 * localKv * dq;
 
   for (let i = 0; i < input.stageLayers.length; i++) {
     const kind = model.layerTypes[input.stageLayers[i]] ?? "dense";

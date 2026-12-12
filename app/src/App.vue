@@ -225,6 +225,7 @@ async function exportOps(): Promise<void> {
               <button @click="exportOps(); closeMenu($event)">算子 XLSX</button>
               <button @click="applyPreset('deepseek-v4.1-flash-native'); closeMenu($event)">V4.1-Flash · 原生 BF16</button>
               <button @click="applyPreset('deepseek-v4.1-flash-w8a8'); closeMenu($event)">V4.1-Flash · W8A8</button>
+              <button @click="applyPreset('deepseek-v4.1-flash-fp4'); closeMenu($event)">V4.1-Flash · FP4</button>
             </div>
           </details>
         </div>

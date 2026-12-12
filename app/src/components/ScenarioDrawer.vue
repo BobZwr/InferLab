@@ -38,6 +38,14 @@ watch(
 
 const dtypes: DType[] = ["BF16", "FP16", "FP8", "MXFP4", "FP4", "W4A8", "W4A4", "INT8"];
 const model = computed(() => scenario.models.find((item) => item.id === local.value.modelId));
+
+watch(
+  () => local.value.modelId,
+  (id) => {
+    const spec = scenario.models.find((item) => item.id === id);
+    if (spec?.ffn === "dense" && local.value.parallel.ep > 1) local.value.parallel.ep = 1;
+  },
+);
 const realModels = computed(() => scenario.models.filter((item) => item.support !== "synthetic"));
 const syntheticModels = computed(() => scenario.models.filter((item) => item.support === "synthetic"));
 const realDevices = computed(() => scenario.devices.filter((item) => item.support !== "synthetic"));

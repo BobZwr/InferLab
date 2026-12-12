@@ -1,7 +1,10 @@
 import type { Scene } from "../schema/types";
 
 export interface ScenarioPreset {
-  id: "deepseek-v4.1-flash-native" | "deepseek-v4.1-flash-w8a8";
+  id:
+    | "deepseek-v4.1-flash-native"
+    | "deepseek-v4.1-flash-w8a8"
+    | "deepseek-v4.1-flash-fp4";
   name: string;
   description: string;
 }
@@ -17,16 +20,24 @@ export const SCENARIO_PRESETS: ScenarioPreset[] = [
     name: "DeepSeek-V4.1-Flash · W8A8",
     description: "同一模型与并行布局，权重/激活 INT8；V4.1 高级路径仍为代理。",
   },
+  {
+    id: "deepseek-v4.1-flash-fp4",
+    name: "DeepSeek-V4.1-Flash · FP4",
+    description: "MXFP4 权重/激活，仅 B200（H100/H200 无 FP4，会回退 FP8）；KV/线性层保持 BF16。",
+  },
 ];
 
 export function buildPreset(id: ScenarioPreset["id"], base: Scene): Scene {
   const native = id === "deepseek-v4.1-flash-native";
-  const w = native ? "BF16" : "INT8";
-  const a = native ? "BF16" : "INT8";
+  const fp4 = id === "deepseek-v4.1-flash-fp4";
+  const w = native ? "BF16" : fp4 ? "MXFP4" : "INT8";
+  const a = native ? "BF16" : fp4 ? "MXFP4" : "INT8";
   return {
     ...base,
     modelId: "deepseek-v4.1-flash",
-    devices: ["nvidia-h100-sxm-80gb", "nvidia-h200-sxm-141gb", "nvidia-b200-sxm-192gb"],
+    devices: fp4
+      ? ["nvidia-b200-sxm-192gb"]
+      : ["nvidia-h100-sxm-80gb", "nvidia-h200-sxm-141gb", "nvidia-b200-sxm-192gb"],
     topologyId: "nvidia-cluster-1024",
     mode: "expected",
     efficiencyId: "assumed-v1",

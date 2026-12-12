@@ -213,14 +213,18 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
       add(kvDown);
       firstGemmOps.push(qDown);
     } else {
+      const qWidth = localQ * dq * (model.qGate ? 2 : 1);
       const qkv = gemmCost(ctx, {
         id: nextId(layerIndex, "qkv"),
         M: tokens,
-        N: localQ * dq + 2 * localKv * dq,
+        N: qWidth + 2 * localKv * dq,
         K: model.hidden,
         kind: "qkv",
         sourceIds: ["q", "k", "v"],
-        assumptions: ["QKV 合并为一次 GEMM；Q 头按 TP 切，KV 头不足时复制"],
+        assumptions: [
+          "QKV 合并为一次 GEMM；Q 头按 TP 切，KV 头不足时复制",
+          ...(model.qGate ? ["Q 投影同时输出 sigmoid gate 分支"] : []),
+        ],
       });
       add(qkv);
       firstGemmOps.push(qkv);
@@ -290,6 +294,22 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
       sourceIds: ["attention"],
     });
     add(attention);
+
+    if (model.qGate && !isLinear) {
+      add(
+        vectorCost(ctx, {
+          id: nextId(layerIndex, "attn_gate"),
+          elements: tokens * localQ * dv,
+          instructions: 3,
+          readBytes: 2 * tokens * localQ * dv * acts,
+          writeBytes: tokens * localQ * dv * acts,
+          kind: "attn_gate",
+          formulaId: "vector.attn_gate.v1",
+          sourceIds: ["attn_gate"],
+          assumptions: ["attention 输出乘 sigmoid(Q gate)；gate 分支随 Q 投影一起产生"],
+        }),
+      );
+    }
 
     const kvWriteElements =
       model.attention === "MLA" && model.mla

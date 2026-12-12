@@ -6,6 +6,12 @@ function layerPlan(total: number, firstDense: number): Array<"dense" | "moe"> {
   return Array.from({ length: total }, (_, index) => (index < firstDense ? "dense" : "moe"));
 }
 
+function hybridPlan(total: number, interval = 4): Array<"full" | "linear"> {
+  return Array.from({ length: total }, (_, index) =>
+    (index + 1) % interval === 0 ? "full" : "linear",
+  );
+}
+
 export const MODELS: Record<string, ModelSpec> = {
   "toy-dense-v1": {
     id: "toy-dense-v1",
@@ -129,7 +135,123 @@ export const MODELS: Record<string, ModelSpec> = {
     notes: [
       "官方 ModelScope config.json（text_config）已核对；这是 DeepSeek-V4.1-Flash 的近似架构映射。",
       "compress_ratios / kv_source_layer_ids / indexer / Engram / hc_mult / vision tower 未实现；当前按 MLA-like + window=128 代理，长上下文成本会偏离。",
-      "原生 BF16 与 W8A8 是预置部署口径，不是硬件实测或校准结果。",
+      "原生 BF16、W8A8 与 FP4 是预置部署口径，不是硬件实测或校准结果。",
+    ],
+  },
+
+  "qwen3.5-27b": {
+    id: "qwen3.5-27b",
+    name: "Qwen3.5-27B",
+    revision: "config@main",
+    family: "Qwen",
+    source: "https://huggingface.co/Qwen/Qwen3.5-27B",
+    license: "Apache-2.0",
+    verified: false,
+    support: "partial",
+    numLayers: 64,
+    hidden: 5120,
+    qHeads: 24,
+    kvHeads: 4,
+    headDim: 256,
+    qGate: true,
+    intermediate: 17408,
+    vocab: 248320,
+    tieEmbedding: false,
+    norm: "RMSNorm",
+    activation: "SwiGLU",
+    attention: "GQA",
+    attentionLayerTypes: hybridPlan(64),
+    linearAttention: { numKeyHeads: 16, numValueHeads: 48, keyHeadDim: 128, valueHeadDim: 128, convKernel: 4 },
+    ffn: "dense",
+    layerTypes: layerPlan(64, 0),
+    experts: 0,
+    topK: 0,
+    sharedExperts: 0,
+    moeIntermediate: 0,
+    window: null,
+    mla: noMla,
+    notes: [
+      "官方 config.json（text_config）已核对；Qwen3.5-27B dense，64 层，hidden 5120，FFN 17408。",
+      "16 层 full_attention + 48 层 linear_attention（每 4 层一次 full）；full 层含 attn_output_gate，Q 投影按双倍宽度计。",
+      "MTP（1 层）、视觉塔和 262K 原生多模态路径未实现；状态 partial。",
+    ],
+  },
+
+  "qwen3.5-35b-a3b": {
+    id: "qwen3.5-35b-a3b",
+    name: "Qwen3.5-35B-A3B",
+    revision: "config@main",
+    family: "Qwen",
+    source: "https://huggingface.co/Qwen/Qwen3.5-35B-A3B",
+    license: "Apache-2.0",
+    verified: false,
+    support: "partial",
+    numLayers: 40,
+    hidden: 2048,
+    qHeads: 16,
+    kvHeads: 2,
+    headDim: 256,
+    qGate: true,
+    intermediate: 512,
+    vocab: 248320,
+    tieEmbedding: false,
+    norm: "RMSNorm",
+    activation: "SwiGLU",
+    attention: "GQA",
+    attentionLayerTypes: hybridPlan(40),
+    linearAttention: { numKeyHeads: 16, numValueHeads: 32, keyHeadDim: 128, valueHeadDim: 128, convKernel: 4 },
+    ffn: "moe",
+    layerTypes: layerPlan(40, 0),
+    experts: 256,
+    topK: 8,
+    sharedExperts: 1,
+    moeIntermediate: 512,
+    sharedIntermediate: 512,
+    window: null,
+    mla: noMla,
+    notes: [
+      "官方 config.json（text_config）已核对；Qwen3.5-35B-A3B，40 层，256 专家 top-8 + 1 共享专家。",
+      "30 层 linear_attention + 10 层 full_attention；full 层含 attn_output_gate。",
+      "MTP、视觉塔与原生多模态路径未实现；线性层按 conv/gate/scan/state 代理，状态 partial。",
+    ],
+  },
+
+  "qwen3.5-397b-a17b": {
+    id: "qwen3.5-397b-a17b",
+    name: "Qwen3.5-397B-A17B",
+    revision: "config@main",
+    family: "Qwen",
+    source: "https://huggingface.co/Qwen/Qwen3.5-397B-A17B",
+    license: "Apache-2.0",
+    verified: false,
+    support: "partial",
+    numLayers: 60,
+    hidden: 4096,
+    qHeads: 32,
+    kvHeads: 2,
+    headDim: 256,
+    qGate: true,
+    intermediate: 1024,
+    vocab: 248320,
+    tieEmbedding: false,
+    norm: "RMSNorm",
+    activation: "SwiGLU",
+    attention: "GQA",
+    attentionLayerTypes: hybridPlan(60),
+    linearAttention: { numKeyHeads: 16, numValueHeads: 64, keyHeadDim: 128, valueHeadDim: 128, convKernel: 4 },
+    ffn: "moe",
+    layerTypes: layerPlan(60, 0),
+    experts: 512,
+    topK: 10,
+    sharedExperts: 1,
+    moeIntermediate: 1024,
+    sharedIntermediate: 1024,
+    window: null,
+    mla: noMla,
+    notes: [
+      "官方 config.json（text_config）已核对；Qwen3.5-397B-A17B，60 层，512 专家 top-10 + 1 共享专家。",
+      "45 层 linear_attention + 15 层 full_attention；full 层含 attn_output_gate。",
+      "MTP、视觉塔与原生多模态路径未实现；线性层按 conv/gate/scan/state 代理，状态 partial。",
     ],
   },
 
@@ -290,7 +412,13 @@ export function getModel(id: string): ModelSpec | undefined {
   return MODELS[id];
 }
 
-const LATEST_MODEL_IDS = new Set(["deepseek-v4.1-flash", "qwen4-35b-a3b"]);
+const LATEST_MODEL_IDS = new Set([
+  "deepseek-v4.1-flash",
+  "qwen3.5-27b",
+  "qwen3.5-35b-a3b",
+  "qwen3.5-397b-a17b",
+  "qwen4-35b-a3b",
+]);
 
 export function listModels(): ModelSpec[] {
   return Object.values(MODELS)

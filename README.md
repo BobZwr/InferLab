@@ -141,24 +141,37 @@ npm run build:offline
 
 | 类别 | 数量 | 内容 |
 |---|---|---|
-| 可估算模型 | 2 | DeepSeek-V4.1-Flash、Qwen4-35B-A3B |
+| 可估算模型 | 5 | DeepSeek-V4.1-Flash；Qwen3.5-27B / 35B-A3B / 397B-A17B；Qwen4-35B-A3B |
 | 待补配置 | 2 | Qwen3.8-Flash、Qwen3.8-Max（公开 config 未取得，未进入估算目录） |
 | 硬件 | 10 | NVIDIA H100/H200/B200/A100/L40S/RTX 4090/H20；昇腾 910B/910C/950DT |
 | 拓扑 | 6 | HGX H100/B200 8 卡域、1024 卡集群；Atlas 800T A2 / 900 A3 / 650E |
 | 效率档 | 5 | `theory-v1`、`assumed-v1`、`conservative-v1`、`balanced-v1`、`aggressive-v1` |
 
-旧模型（DeepSeek-V3/R1、Qwen2.5/Qwen3、Kimi、GLM、Llama、Mistral、Mixtral 等）已从可见目录移除；7 个 toy 模型、8 个合成设备、6 个合成拓扑仅作为内部测试夹具，不出现在选择器或资产页。
+旧模型（DeepSeek-V3/R1、Qwen2.5/Qwen3.0、Kimi、GLM、Llama、Mistral、Mixtral 等）已从可见目录移除；7 个 toy 模型、8 个合成设备、6 个合成拓扑仅作为内部测试夹具，不出现在选择器或资产页。
 
 ### DeepSeek-V4.1-Flash 预置
 
 | 预置 | 精度 | 布局 |
 |---|---|---|
-| 原生 BF16 | `w/a/q/kv/linear = BF16` | TP8 / PP1 / DP4 / EP32，32 卡 |
+| 原生 BF16 | `w/a/q/kv/linear = BF16` | TP8 / PP1 / DP4 / EP32，32 卡（H100/H200/B200） |
 | W8A8 | `w/a = INT8`，Q/KV 仍 BF16 | 同上 |
+| FP4 | `w/a = MXFP4`，Q/KV 仍 BF16 | 同上布局，仅 B200；H100/H200 无 FP4，选它们会回退 FP8 |
 
 入口：顶部“更多”、资产管理页“预置场景”、场景配置 → 模型与精度。
 
 V4.1-Flash 的 `compress_ratios`、DSA indexer、Engram、`hc_mult`、视觉塔尚未实现，当前按 **MLA-like + window=128** 代理；结果标记 `partial`，不是精确性能承诺。
+
+### Qwen3.5（dense + MoE）
+
+三个官方 config 已核对：
+
+| 模型 | 架构 | 层数 | 注意力 | FFN |
+|---|---|---|---|---|
+| Qwen3.5-27B | dense | 64 | 16 full + 48 linear | 17408 |
+| Qwen3.5-35B-A3B | MoE 256 专家 top-8 + 1 共享 | 40 | 10 full + 30 linear | 512 |
+| Qwen3.5-397B-A17B | MoE 512 专家 top-10 + 1 共享 | 60 | 15 full + 45 linear | 1024 |
+
+三者都开启 `attn_output_gate`：full 层 Q 投影按双倍宽度计入 FLOPs 和权重，并单独生成 `attn_gate` 向量算子；linear 层按 conv/gate/scan/state 代理，只有 full 层写 KV。MTP（1 层）、视觉塔和原生多模态路径未实现，状态 `partial`。
 
 ### Qwen4-35B-A3B
 
@@ -204,8 +217,8 @@ node tools/calibrate.mjs --input samples.json --output efficiency.json --version
 
 | 项 | 结果 |
 |---|---|
-| `npm test` | 55 tests passed（10 个测试文件） |
-| `npm run test:e2e` | 7 项 `file://` 冒烟通过 |
+| `npm test` | 56 tests passed（10 个测试文件） |
+| `npm run test:e2e` | 8 项 `file://` 冒烟通过 |
 | `npm run test:reference` | 12 reference checks passed |
 | `npm run typecheck` | 通过 |
 | `npm run build:offline` | 通过，单文件约 1.6 MB |
@@ -225,7 +238,7 @@ node tools/calibrate.mjs --input samples.json --output efficiency.json --version
 - 前沿与暴力非支配一致
 - 实测隔离、损坏输入不渲染伪零值
 
-E2E 覆盖：全页导航、搜索因素、图表数据源切换、场景应用、报告/PNG/XLSX 下载、回放、PD、模型/效率/流量/实测导入。
+E2E 覆盖：全页导航、搜索因素、图表数据源切换、FP4 预置与 Qwen3.5 目录、场景应用、报告/PNG/XLSX 下载、回放、PD、模型/效率/流量/实测导入。
 
 ## 目录结构
 
@@ -268,7 +281,7 @@ E2E 覆盖：全页导航、搜索因素、图表数据源切换、场景应用�
 - **回放范围**：按单副本模拟，DP 副本按独立队列线性扩展；PD 多实例只进卡数口径，未并行模拟共享链路。
 - **首 token 口径**：`runtime.firstToken` 显式记录；P-first 与 D-first 的 TTFT/ITL/工作量不同。
 - **共享数据源**：图表当前跟随同一份场景；“两个图各选不同模型”需要多模型并行扫描。
-- **资产目标**：45 模型 / 29 SKU / 11 组流量仍是发布目标，当前是 2 个可估算模型 + 2 个待补配置 / 10 台设备 / 0 组真实流量。
+- **资产目标**：45 模型 / 29 SKU / 11 组流量仍是发布目标，当前是 5 个可估算模型 + 2 个待补配置 / 10 台设备 / 0 组真实流量。
 
 路线优先级：
 
@@ -280,7 +293,7 @@ E2E 覆盖：全页导航、搜索因素、图表数据源切换、场景应用�
 
 ## 数据来源与许可
 
-模型 config：DeepSeek-V4.1-Flash 与 Qwen4-35B-A3B 来自 ModelScope 官方；Qwen3.8-Flash/Max 仅从公开页面确认存在，config 未取得，作为待补资产。硬件规格来自 NVIDIA / Huawei 公开产品页；逐条来源见 [docs/HARDWARE.md](docs/HARDWARE.md) 和 `src/catalog/*.ts` 的 `source` 字段。
+模型 config：DeepSeek-V4.1-Flash 与 Qwen4-35B-A3B 来自 ModelScope 官方；Qwen3.5-27B/35B-A3B/397B-A17B 来自 Hugging Face 官方仓库；Qwen3.8-Flash/Max 仅从公开页面确认存在，config 未取得，作为待补资产。硬件规格来自 NVIDIA / Huawei 公开产品页；逐条来源见 [docs/HARDWARE.md](docs/HARDWARE.md) 和 `src/catalog/*.ts` 的 `source` 字段。
 
 真实资产统一标记 `partial`：字段已核对不等于权重、框架支持或性能已核验。默认场景、预置和报告都保留这一标记。
 

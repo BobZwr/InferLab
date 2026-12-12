@@ -67,6 +67,7 @@ const labels: Record<string, string> = {
   rope: "RoPE",
   attention: "Attention",
   attention_gqa: "GQA Attention",
+  attn_gate: "Attention gate",
   linear_qkv: "Linear QKV",
   linear_attention: "Linear Attention (proxy)",
   attention_mla: "MLA Attention",

@@ -187,7 +187,7 @@ function exportAssets(): void {
 
     <div class="card" style="margin-bottom: 16px">
       <div class="card-head">
-        <div><h2>预置场景</h2><div class="sub">DeepSeek-V4.1-Flash 的原生 BF16 与 W8A8 部署口径</div></div>
+        <div><h2>预置场景</h2><div class="sub">DeepSeek-V4.1-Flash 的原生 BF16、W8A8 与 FP4 部署口径</div></div>
         <span class="tag warn">V4.1 高级路径代理</span>
       </div>
       <div class="chips">

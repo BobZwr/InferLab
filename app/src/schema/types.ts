@@ -102,6 +102,8 @@ export interface ModelSpec {
   qHeads: number;
   kvHeads: number;
   headDim: number;
+  /** Full-attention Q projection also emits a sigmoid output gate (Qwen3.5). */
+  qGate?: boolean;
   intermediate: number;
   vocab: number;
   tieEmbedding: boolean;
