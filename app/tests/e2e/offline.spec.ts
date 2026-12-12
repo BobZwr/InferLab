@@ -151,10 +151,10 @@ test("switches model and hardware from the chart data-source bar", async ({ page
   await page.goto(offlineUrl);
   await expect(page.locator(".status-pill")).toContainText("已完成", { timeout: 25_000 });
   const model = page.getByLabel("图表模型");
-  await model.selectOption({ label: "Qwen3-32B" });
+  await model.selectOption({ label: "Qwen4-35B-A3B" });
   await page.locator(".workspace-bar").getByRole("button", { name: "应用并重算" }).click();
   await expect(page.locator(".status-pill")).toContainText("已完成", { timeout: 30_000 });
-  await expect(model).toHaveValue("qwen3-32b");
+  await expect(model).toHaveValue("qwen4-35b-a3b");
 
   await page.locator(".workspace-bar summary").click();
   await page.locator(".source-pop").getByRole("button", { name: "A100 SXM" }).click();

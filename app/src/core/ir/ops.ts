@@ -140,8 +140,48 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
     });
     add(norm1);
 
+    const linearCfg = model.linearAttention;
+    const isLinear = model.attentionLayerTypes?.[layerIndex] === "linear" && linearCfg !== undefined;
+    const localLinearKeyHeads = linearCfg ? Math.ceil(linearCfg.numKeyHeads / p.tp) : 0;
+    const localLinearValueHeads = linearCfg ? Math.ceil(linearCfg.numValueHeads / p.tp) : 0;
+    const linearQkvWidth = linearCfg
+      ? 2 * localLinearKeyHeads * linearCfg.keyHeadDim +
+        localLinearValueHeads * linearCfg.valueHeadDim
+      : 0;
+    const attentionOutDim = isLinear
+      ? localLinearValueHeads * (linearCfg?.valueHeadDim ?? 0)
+      : localQ * dq;
+
     const firstGemmOps: OpCost[] = [];
-    if (model.attention === "MLA" && model.mla) {
+    if (isLinear && linearCfg) {
+      const linearQkv = gemmCost(ctx, {
+        id: nextId(layerIndex, "linear_qkv"),
+        M: tokens,
+        N: linearQkvWidth,
+        K: model.hidden,
+        kind: "linear_qkv",
+        sourceIds: ["q", "k", "v"],
+        assumptions: ["Qwen4 linear attention QKV projection; heads split by TP"],
+      });
+      add(linearQkv);
+      firstGemmOps.push(linearQkv);
+      add(
+        vectorCost(ctx, {
+          id: nextId(layerIndex, "linear_attention"),
+          elements: tokens * linearQkvWidth,
+          instructions: 6,
+          readBytes: tokens * linearQkvWidth * acts,
+          writeBytes: tokens * linearQkvWidth * acts,
+          kind: "linear_attention",
+          formulaId: "vector.linear_attention.v1",
+          sourceIds: ["linear_attention"],
+          assumptions: [
+            "linear attention conv/gate/scan/state-update 代理",
+            "线性状态常驻，未按每 token 往返 HBM 计费",
+          ],
+        }),
+      );
+    } else if (model.attention === "MLA" && model.mla) {
       const qDown = gemmCost(ctx, {
         id: nextId(layerIndex, "mla_q_down"),
         M: tokens,
@@ -198,6 +238,7 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
       );
     }
 
+    if (!isLinear) {
     if (phase === "P" && input.prefix > 0) {
       const kvDim = model.attention === "MLA" && model.mla ? model.mla.kvLoraRank + model.mla.ropeDim : localKv * (dq + dv);
       const bytes = storageBytes(opBatch * input.prefix * kvDim / Math.max(1, dcp), placement.precision.kv.storage);
@@ -306,12 +347,14 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
       );
     }
 
+    }
+
     add(
       gemmCost(ctx, {
         id: nextId(layerIndex, "o_proj"),
         M: tokens,
         N: model.hidden,
-        K: localQ * dq,
+        K: attentionOutDim,
         kind: "o_proj",
         sourceIds: ["o_proj"],
       }),

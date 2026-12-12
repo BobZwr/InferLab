@@ -4,7 +4,9 @@ import { useScenarioStore } from "../stores/scenario";
 import { useRunStore } from "../stores/run";
 import { useUiStore } from "../stores/ui";
 import { shortDeviceName } from "../ui/deviceNames";
-import { worldSize } from "../core/placement/ranks";
+import { buildPlacement, worldSize } from "../core/placement/ranks";
+import { getDevice, getModel, getTopology } from "../catalog";
+import { resolvePrecision } from "../core/ir/shapes";
 
 const scenario = useScenarioStore();
 const run = useRunStore();
@@ -70,13 +72,31 @@ function selectAllDevices(): void {
 
 function apply(): void {
   const nextPrecision = precisionFrom(precisionKey.value);
-  const modelChanged = modelId.value !== scenario.snapshot.modelId;
-  const topologyChanged = topologyId.value !== scenario.snapshot.topologyId;
   const safeParallel = { tp: 1, pp: 1, dp: 1, pcp: 1, dcp: 1, ep: 1 };
-  let parallel = modelChanged ? safeParallel : scenario.snapshot.parallel;
-  const topology = scenario.topologies.find((item) => item.id === topologyId.value);
-  if (topologyChanged && topology && worldSize(parallel) > topology.cards) {
-    parallel = safeParallel;
+  const modelSpec = getModel(modelId.value);
+  const deviceSpec = getDevice(devices.value[0]);
+  const topologySpec = getTopology(topologyId.value);
+  let parallel = scenario.snapshot.parallel;
+  if (topologySpec && worldSize(parallel) > topologySpec.cards) parallel = safeParallel;
+  if (modelSpec && deviceSpec && topologySpec) {
+    try {
+      const precision = resolvePrecision(scenario.snapshot.precision, deviceSpec);
+      buildPlacement(
+        {
+          ...scenario.snapshot,
+          modelId: modelId.value,
+          devices: [...devices.value],
+          topologyId: topologyId.value,
+          parallel,
+        },
+        modelSpec,
+        deviceSpec,
+        topologySpec,
+        precision,
+      );
+    } catch {
+      parallel = safeParallel;
+    }
   }
   const pDeviceId = devices.value.includes(scenario.snapshot.pd.pDeviceId)
     ? scenario.snapshot.pd.pDeviceId
@@ -171,6 +191,6 @@ const deviceSummary = computed(() => {
     <button class="primary small" :disabled="run.status === 'running' || run.status === 'partial'" @click="apply">
       应用并重算
     </button>
-    <span class="sub source-hint">图表/前沿/回放共用；切换模型会重置并行到 1/1/1/1/1/1</span>
+    <span class="sub source-hint">图表/前沿/回放共用；切换模型/拓扑会自动校验并行</span>
   </div>
 </template>

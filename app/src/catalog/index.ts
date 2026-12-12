@@ -2,6 +2,7 @@ import type { Scene } from "../schema/types";
 import { createDefaultScene } from "../schema/scene";
 import { DEVICES, getDevice, listDevices } from "./devices";
 import { MODELS, getModel, listModels } from "./models";
+export { PENDING_MODELS } from "./models";
 import { TOPOLOGIES, getTopology, listTopologies } from "./topologies";
 import { EFFICIENCIES, getEfficiency } from "./profiles";
 export { SCENARIO_PRESETS, buildPreset } from "./presets";
@@ -16,14 +17,14 @@ export function createSmokeScene(): Scene {
 export function createRealScene(): Scene {
   return {
     schemaVersion: 1,
-    modelId: "llama-3.1-8b-instruct",
+    modelId: "deepseek-v4.1-flash",
     devices: ["nvidia-h100-sxm-80gb", "nvidia-h200-sxm-141gb", "nvidia-b200-sxm-192gb"],
     topologyId: "nvidia-cluster-1024",
     mode: "expected",
     efficiencyId: "assumed-v1",
     precision: { w: "BF16", a: "BF16", q: "BF16", kv: "BF16", linear: "BF16" },
-    parallel: { tp: 1, pp: 1, dp: 1, pcp: 1, dcp: 1, ep: 1 },
-    workload: { prompt: 2048, output: 256, batchPerReplica: 4, arrivalRps: 1 },
+    parallel: { tp: 8, pp: 1, dp: 4, pcp: 1, dcp: 1, ep: 32 },
+    workload: { prompt: 2048, output: 256, batchPerReplica: 1, arrivalRps: 0.1 },
     runtime: {
       blockTokens: 16,
       prefixTokens: 0,
@@ -33,7 +34,7 @@ export function createRealScene(): Scene {
       continuous: true,
       draftSteps: 0,
     },
-    slo: { ttftP99Ms: 5000, itlP99Ms: 50, e2eP99Ms: null },
+    slo: { ttftP99Ms: 10_000, itlP99Ms: 80, e2eP99Ms: null },
     pd: {
       mode: "split",
       budget: 1024,

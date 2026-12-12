@@ -3,7 +3,7 @@ import { computed, ref, watch } from "vue";
 import { useScenarioStore } from "../stores/scenario";
 import { useUiStore } from "../stores/ui";
 import type { DType, Scene } from "../schema/types";
-import { SCENARIO_PRESETS, buildPreset, createRealScene, getDevice } from "../catalog";
+import { PENDING_MODELS, SCENARIO_PRESETS, buildPreset, createRealScene, getDevice } from "../catalog";
 import { resolvePrecision } from "../core/ir/shapes";
 
 const scenario = useScenarioStore();
@@ -222,6 +222,10 @@ function resetUi(): void {
               </option>
             </select>
           </label>
+          <div class="field">
+            待补配置
+            <small>{{ PENDING_MODELS.map((item) => item.name).join(" / ") }}：公开 config 未取得</small>
+          </div>
           <div class="field">
             模型摘要
             <small v-if="model">

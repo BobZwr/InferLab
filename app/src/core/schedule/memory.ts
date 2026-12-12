@@ -36,13 +36,27 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
   const dq = model.headDim;
   const dv = model.headDim;
   const mla = model.mla;
+  const linearCfg = model.linearAttention;
+  const localLinearKeyHeads = linearCfg ? Math.ceil(linearCfg.numKeyHeads / p.tp) : 0;
+  const localLinearValueHeads = linearCfg ? Math.ceil(linearCfg.numValueHeads / p.tp) : 0;
+  const linearQkvWidth = linearCfg
+    ? 2 * localLinearKeyHeads * linearCfg.keyHeadDim +
+      localLinearValueHeads * linearCfg.valueHeadDim
+    : 0;
+  const linearOutDim = localLinearValueHeads * (linearCfg?.valueHeadDim ?? 0);
+  const fullLayerCount = input.stageLayers.filter(
+    (layer) => model.attentionLayerTypes?.[layer] !== "linear",
+  ).length;
+  const linearLayerCount = input.stageLayers.length - fullLayerCount;
 
   let weightElements = localVocab * model.hidden;
   if (!model.tieEmbedding) weightElements += localVocab * model.hidden;
   for (const layerIndex of input.stageLayers) {
     const kind = model.layerTypes[layerIndex] ?? "dense";
     weightElements += 2 * model.hidden;
-    if (model.attention === "MLA" && mla) {
+    if (model.attentionLayerTypes?.[layerIndex] === "linear" && linearCfg) {
+      weightElements += model.hidden * linearQkvWidth + linearOutDim * model.hidden;
+    } else if (model.attention === "MLA" && mla) {
       weightElements +=
         model.hidden * mla.qLoraRank +
         mla.qLoraRank * localQ * dq +
@@ -68,10 +82,17 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
   const kvDim =
     model.attention === "MLA" && mla ? mla.kvLoraRank + mla.ropeDim : localKv * (dq + dv);
   const kvElements =
-    (input.batch * input.residentTokens * input.stageLayers.length * kvDim) / kvDivisor;
+    (input.batch * input.residentTokens * fullLayerCount * kvDim) / kvDivisor;
+  const linearStateElements =
+    input.batch *
+    linearLayerCount *
+    localLinearValueHeads *
+    (linearCfg?.keyHeadDim ?? 0) *
+    (linearCfg?.valueHeadDim ?? 0);
 
   const weightBytesTotal = storageBytes(weightElements, weightBytes);
   const kvBytesTotal = storageBytes(kvElements, kvStorage);
+  const linearStateBytesTotal = linearStateElements * 4;
   const tokens = Math.max(0, input.tokensForOps);
   const actBytesPerElement = averageBytesPerElement(actStorage);
   const tensors: Interval[] = [];
@@ -79,9 +100,12 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
 
   tensors.push({ id: "weights", kind: "weights", bytes: weightBytesTotal, born: 0, lastUse: end });
   tensors.push({ id: "kv", kind: "kv", bytes: kvBytesTotal, born: 0, lastUse: end });
+  if (linearStateBytesTotal > 0) {
+    tensors.push({ id: "linear_state", kind: "linear", bytes: linearStateBytesTotal, born: 0, lastUse: end });
+  }
 
   let cursor = 1;
-  const localQkv =
+  const fullQkv =
     model.attention === "MLA" && mla
       ? Math.max(mla.kvLoraRank + mla.ropeDim, localQ * dq)
       : localQ * dq + 2 * localKv * dq;
@@ -101,8 +125,9 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
     };
     add("hidden", tokens * model.hidden, 3);
     add("norm1", tokens * model.hidden);
-    add("qkv", tokens * localQkv, 3);
-    add("attention", tokens * localQ * dv, 2);
+    const linearLayer = model.attentionLayerTypes?.[input.stageLayers[i]] === "linear" && linearCfg;
+    add("qkv", tokens * (linearLayer ? linearQkvWidth : fullQkv), 3);
+    add("attention", tokens * (linearLayer ? linearOutDim : localQ * dv), 2);
     add("o", tokens * model.hidden, 2);
     add("res1", tokens * model.hidden, 2);
     add("norm2", tokens * model.hidden);

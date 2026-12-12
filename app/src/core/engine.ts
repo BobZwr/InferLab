@@ -185,10 +185,20 @@ export function kvPerRequestBytes(placement: Placement, tokens: number): number 
     model.attention === "MLA" && model.mla
       ? model.mla.kvLoraRank + model.mla.ropeDim
       : placement.localKvHeads * (dq + dv);
-  return (
-    (tokens * dim * averageBytesPerElement(placement.precision.kv.storage)) /
-    Math.max(1, p.dcp)
-  );
+  const linearLayers = model.attentionLayerTypes?.filter((kind) => kind === "linear").length ?? 0;
+  const fullLayers = Math.max(0, model.numLayers - linearLayers);
+  const kvBytes =
+    (tokens * dim * averageBytesPerElement(placement.precision.kv.storage) * fullLayers) /
+    Math.max(1, p.dcp);
+  const linearCfg = model.linearAttention;
+  const stateBytes = linearCfg
+    ? linearLayers *
+      Math.ceil(linearCfg.numValueHeads / p.tp) *
+      linearCfg.keyHeadDim *
+      linearCfg.valueHeadDim *
+      4
+    : 0;
+  return kvBytes + stateBytes;
 }
 
 export function estimateCandidate(options: EstimateOptions): Candidate {

@@ -4,7 +4,7 @@
 
 ![总览](docs/assets/overview.png)
 
-> 默认场景：Llama-3.1-8B-Instruct + H100/H200/B200，预期模式，`assumed-v1` 效率档。图中的 TTFT/TPOT/显存均可下钻到算子和公式。
+> 默认场景：DeepSeek-V4.1-Flash + H100/H200/B200，TP8/DP4/EP32 容量基线，预期模式，`assumed-v1` 效率档。图中的 TTFT/TPOT/显存均可下钻到算子和公式。
 
 ## 目录
 
@@ -141,12 +141,13 @@ npm run build:offline
 
 | 类别 | 数量 | 内容 |
 |---|---|---|
-| 模型 | 13 | DeepSeek-V4.1-Flash、DeepSeek-V3/R1、Kimi-K2、Qwen2.5-72B/32B、Qwen3-32B/235B-A22B、GLM-4.5、Llama-3.1-8B/70B、Mistral-7B、Mixtral-8x7B |
+| 可估算模型 | 2 | DeepSeek-V4.1-Flash、Qwen4-35B-A3B |
+| 待补配置 | 2 | Qwen3.8-Flash、Qwen3.8-Max（公开 config 未取得，未进入估算目录） |
 | 硬件 | 10 | NVIDIA H100/H200/B200/A100/L40S/RTX 4090/H20；昇腾 910B/910C/950DT |
 | 拓扑 | 6 | HGX H100/B200 8 卡域、1024 卡集群；Atlas 800T A2 / 900 A3 / 650E |
 | 效率档 | 5 | `theory-v1`、`assumed-v1`、`conservative-v1`、`balanced-v1`、`aggressive-v1` |
 
-7 个 toy 模型、8 个合成设备、6 个合成拓扑**仅作为内部测试夹具**，不出现在选择器或资产页。
+旧模型（DeepSeek-V3/R1、Qwen2.5/Qwen3、Kimi、GLM、Llama、Mistral、Mixtral 等）已从可见目录移除；7 个 toy 模型、8 个合成设备、6 个合成拓扑仅作为内部测试夹具，不出现在选择器或资产页。
 
 ### DeepSeek-V4.1-Flash 预置
 
@@ -158,6 +159,10 @@ npm run build:offline
 入口：顶部“更多”、资产管理页“预置场景”、场景配置 → 模型与精度。
 
 V4.1-Flash 的 `compress_ratios`、DSA indexer、Engram、`hc_mult`、视觉塔尚未实现，当前按 **MLA-like + window=128** 代理；结果标记 `partial`，不是精确性能承诺。
+
+### Qwen4-35B-A3B
+
+官方 config 为 40 层、hidden 2048、16 Q / 2 KV 头、head_dim 256、256 专家 top-8、vocab 248320。注意力是 **30 层 linear_attention + 10 层 full_attention**（每 4 层一次 full），线性层按 conv/gate/scan/state 代理，只有 full 层写 KV；MTP/ngram/PLE/视觉塔未实现，状态 `partial`。
 
 ## 硬件数据与校准
 
@@ -199,7 +204,7 @@ node tools/calibrate.mjs --input samples.json --output efficiency.json --version
 
 | 项 | 结果 |
 |---|---|
-| `npm test` | 54 tests passed（10 个测试文件） |
+| `npm test` | 55 tests passed（10 个测试文件） |
 | `npm run test:e2e` | 7 项 `file://` 冒烟通过 |
 | `npm run test:reference` | 12 reference checks passed |
 | `npm run typecheck` | 通过 |
@@ -259,11 +264,11 @@ E2E 覆盖：全页导航、搜索因素、图表数据源切换、场景应用�
 
 - **效率未实测**：没有目标硬件的 per-op 日志；`assumed-v1` 只是假设档，不是校准值。
 - **V4.1 高级路径代理**：压缩注意力、DSA/CSA、Engram、hc_mult、视觉塔未接入；长上下文成本会偏离。
-- **未实现算子**：KDA/GDN、投机解码、KV 卸载只登记为代理/未接入，不静默回退。
+- **未实现算子**：Qwen4 线性注意力是 conv/gate/scan 代理；真正的 KDA/GDN 迭代、投机解码、KV 卸载仍未接入，不静默回退。
 - **回放范围**：按单副本模拟，DP 副本按独立队列线性扩展；PD 多实例只进卡数口径，未并行模拟共享链路。
 - **首 token 口径**：`runtime.firstToken` 显式记录；P-first 与 D-first 的 TTFT/ITL/工作量不同。
 - **共享数据源**：图表当前跟随同一份场景；“两个图各选不同模型”需要多模型并行扫描。
-- **资产目标**：45 模型 / 29 SKU / 11 组流量仍是发布目标，当前是 13 / 10 / 0 组真实流量。
+- **资产目标**：45 模型 / 29 SKU / 11 组流量仍是发布目标，当前是 2 个可估算模型 + 2 个待补配置 / 10 台设备 / 0 组真实流量。
 
 路线优先级：
 
@@ -275,7 +280,7 @@ E2E 覆盖：全页导航、搜索因素、图表数据源切换、场景应用�
 
 ## 数据来源与许可
 
-模型 config 来自 ModelScope 官方或镜像；硬件规格来自 NVIDIA / Huawei 公开产品页；逐条来源见 [docs/HARDWARE.md](docs/HARDWARE.md) 和 `src/catalog/*.ts` 的 `source` 字段。
+模型 config：DeepSeek-V4.1-Flash 与 Qwen4-35B-A3B 来自 ModelScope 官方；Qwen3.8-Flash/Max 仅从公开页面确认存在，config 未取得，作为待补资产。硬件规格来自 NVIDIA / Huawei 公开产品页；逐条来源见 [docs/HARDWARE.md](docs/HARDWARE.md) 和 `src/catalog/*.ts` 的 `source` 字段。
 
 真实资产统一标记 `partial`：字段已核对不等于权重、框架支持或性能已核验。默认场景、预置和报告都保留这一标记。
 

@@ -8,7 +8,7 @@ import { registerEfficiency } from "../catalog/profiles";
 import { deviceMemoryLabel } from "../ui/format";
 import type { EfficiencyProfile, Scene } from "../schema/types";
 import { downloadJson } from "../export/report";
-import { SCENARIO_PRESETS, buildPreset, createRealScene } from "../catalog";
+import { PENDING_MODELS, SCENARIO_PRESETS, buildPreset, createRealScene } from "../catalog";
 
 const scenario = useScenarioStore();
 const run = useRunStore();
@@ -289,6 +289,9 @@ function exportAssets(): void {
             </tr>
           </tbody>
         </table>
+      </div>
+      <div v-if="PENDING_MODELS.length" class="notice warn" style="margin-top: 10px">
+        待补配置：{{ PENDING_MODELS.map((item) => `${item.name}（${item.reason}）`).join("；") }}。这些模型不进入可估算目录。
       </div>
     </div>
 

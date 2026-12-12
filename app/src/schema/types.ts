@@ -108,6 +108,14 @@ export interface ModelSpec {
   norm: "RMSNorm" | "LayerNorm";
   activation: "SwiGLU" | "GELU";
   attention: "GQA" | "MHA" | "MQA" | "MLA";
+  attentionLayerTypes?: Array<"full" | "linear">;
+  linearAttention?: {
+    numKeyHeads: number;
+    numValueHeads: number;
+    keyHeadDim: number;
+    valueHeadDim: number;
+    convKernel: number;
+  };
   ffn: "dense" | "moe";
   layerTypes: Array<"dense" | "moe">;
   experts: number;

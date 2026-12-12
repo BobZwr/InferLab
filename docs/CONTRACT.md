@@ -197,5 +197,5 @@ interface Candidate {
 - Prefix 在引擎按 HBM 读取近似；回放按 `blockTokens` 对齐、至少重算末 token。
 - 回放按单副本模拟；DP 副本按独立队列线性扩展；PD 页多实例只进卡数口径，不并行模拟共享链路。
 - DSA/CSA/KDA/GDN、视觉塔、Engram/超连接、投机解码、KV 卸载未实现执行路径；页面/报告标注代理或未接入，不静默回退。
-- UI 只展示 13 个真实模型 config、10 个真实设备（7 NVIDIA + 3 昇腾）、6 个真实推导拓扑、5 个效率档；7 个 toy 模型/8 个合成设备/6 个合成拓扑仅保留为内部测试夹具。真实资产为 `partial`（config/公开规格已核对，L2/units/tile/vector/launch 部分估算），不是已校准资产。默认演示场景为 Llama-3.1-8B + H100/H200/B200。V4.1-Flash 的原生 BF16/W8A8 为预置部署口径，高级路径按 MLA-like 代理。
+- UI 只展示 2 个可估算模型（DeepSeek-V4.1-Flash、Qwen4-35B-A3B）与 2 个待补配置（Qwen3.8-Flash/Max）、10 个真实设备（7 NVIDIA + 3 昇腾）、6 个真实推导拓扑、5 个效率档；7 个 toy 模型/8 个合成设备/6 个合成拓扑仅保留为内部测试夹具。真实资产为 `partial`（config/公开规格已核对，L2/units/tile/vector/launch 部分估算），不是已校准资产。默认演示场景为 DeepSeek-V4.1-Flash + H100/H200/B200（TP8/DP4/EP32）。V4.1-Flash 的原生 BF16/W8A8 为预置部署口径，高级路径按 MLA-like 代理；Qwen4 线性注意力按 conv/gate/scan 代理。
 - 离线构建用 `?worker&inline` 打包 Worker；`file://` 或 Worker 构造失败时回退主线程；E2E 从 `dist/index.html` 直接验证。
