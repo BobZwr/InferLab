@@ -1,0 +1,133 @@
+import type { Scene } from "../schema/types";
+import { createDefaultScene } from "../schema/scene";
+import { DEVICES, getDevice, listDevices } from "./devices";
+import { MODELS, getModel, listModels } from "./models";
+import { TOPOLOGIES, getTopology, listTopologies } from "./topologies";
+import { EFFICIENCIES, getEfficiency } from "./profiles";
+export { SCENARIO_PRESETS, buildPreset } from "./presets";
+
+export { DEVICES, MODELS, TOPOLOGIES, EFFICIENCIES };
+export { getDevice, getModel, getTopology, getEfficiency, listDevices, listModels, listTopologies };
+
+export function createSmokeScene(): Scene {
+  return createDefaultScene();
+}
+
+export function createRealScene(): Scene {
+  return {
+    schemaVersion: 1,
+    modelId: "llama-3.1-8b-instruct",
+    devices: ["nvidia-h100-sxm-80gb", "nvidia-h200-sxm-141gb", "nvidia-b200-sxm-192gb"],
+    topologyId: "nvidia-cluster-1024",
+    mode: "expected",
+    efficiencyId: "assumed-v1",
+    precision: { w: "BF16", a: "BF16", q: "BF16", kv: "BF16", linear: "BF16" },
+    parallel: { tp: 1, pp: 1, dp: 1, pcp: 1, dcp: 1, ep: 1 },
+    workload: { prompt: 2048, output: 256, batchPerReplica: 4, arrivalRps: 1 },
+    runtime: {
+      blockTokens: 16,
+      prefixTokens: 0,
+      chunkTokens: 512,
+      firstToken: "P",
+      offloadTokens: 0,
+      continuous: true,
+      draftSteps: 0,
+    },
+    slo: { ttftP99Ms: 5000, itlP99Ms: 50, e2eP99Ms: null },
+    pd: {
+      mode: "split",
+      budget: 1024,
+      initialP: 512,
+      pDeviceId: "nvidia-h200-sxm-141gb",
+      dDeviceId: "nvidia-b200-sxm-192gb",
+      linkGBs: 50,
+      setupUs: 10,
+    },
+    seed: 42,
+  };
+}
+
+export function createUiScene(): Scene {
+  return {
+    schemaVersion: 1,
+    modelId: "toy-moe-v1",
+    devices: ["toy-chip-v1", "toy-chip-v2", "toy-chip-v3"],
+    topologyId: "demo-cluster-v1",
+    mode: "expected",
+    efficiencyId: "assumed-v1",
+    precision: { w: "BF16", a: "BF16", q: "BF16", kv: "BF16", linear: "BF16" },
+    parallel: { tp: 2, pp: 1, dp: 1, pcp: 1, dcp: 1, ep: 2 },
+    workload: { prompt: 2048, output: 128, batchPerReplica: 4, arrivalRps: 2 },
+    runtime: {
+      blockTokens: 16,
+      prefixTokens: 0,
+      chunkTokens: 512,
+      firstToken: "P",
+      offloadTokens: 0,
+      continuous: true,
+      draftSteps: 0,
+    },
+    slo: { ttftP99Ms: 5000, itlP99Ms: 60, e2eP99Ms: null },
+    pd: {
+      mode: "split",
+      budget: 1024,
+      initialP: 512,
+      pDeviceId: "toy-chip-v2",
+      dDeviceId: "toy-chip-v1",
+      linkGBs: 100,
+      setupUs: 10,
+    },
+    seed: 42,
+  };
+}
+
+export interface CatalogAsset {
+  kind: "model" | "device" | "topology" | "efficiency";
+  id: string;
+  name: string;
+  verified: boolean;
+  support: string;
+  source: string;
+  notes: string[];
+}
+
+export function catalogAssets(): CatalogAsset[] {
+  return [
+    ...listModels().map((m) => ({
+      kind: "model" as const,
+      id: m.id,
+      name: m.name,
+      verified: m.verified,
+      support: m.support,
+      source: m.source,
+      notes: m.notes,
+    })),
+    ...listDevices().map((d) => ({
+      kind: "device" as const,
+      id: d.id,
+      name: d.name,
+      verified: d.verified,
+      support: d.support,
+      source: d.source,
+      notes: [`${d.memoryLabel ?? `${(d.memoryBytes / 2 ** 30).toFixed(0)} GiB`} · ${(d.denseFlops / 1e12).toFixed(0)} TFLOP/s · ${(d.hbmBw / 1e9).toFixed(0)} GB/s`],
+    })),
+    ...listTopologies().map((t) => ({
+      kind: "topology" as const,
+      id: t.id,
+      name: t.name,
+      verified: t.verified,
+      support: t.support ?? (t.interBw ? "可跨域" : "仅域内"),
+      source: t.source,
+      notes: [`${t.cards} 卡 · ${t.cardsPerDomain} 卡/域`],
+    })),
+    ...Object.values(EFFICIENCIES).map((e) => ({
+      kind: "efficiency" as const,
+      id: e.id,
+      name: e.label,
+      verified: !e.assumed,
+      support: e.assumed ? "假设" : "物理上界",
+      source: e.source,
+      notes: [`compute ${e.compute} · hbm ${e.hbm} · l2 ${e.l2} · network ${e.network}`],
+    })),
+  ];
+}

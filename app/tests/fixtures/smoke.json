@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "modelId": "toy-dense-v1",
+  "devices": ["toy-chip-v1"],
+  "topologyId": "toy-topology-v1",
+  "mode": "theory",
+  "efficiencyId": null,
+  "precision": { "w": "BF16", "a": "BF16", "q": "BF16", "kv": "BF16", "linear": "BF16" },
+  "parallel": { "tp": 2, "pp": 1, "dp": 1, "pcp": 1, "dcp": 1, "ep": 1 },
+  "workload": { "prompt": 128, "output": 16, "batchPerReplica": 2, "arrivalRps": 1 },
+  "runtime": {
+    "blockTokens": 16,
+    "prefixTokens": 0,
+    "chunkTokens": 64,
+    "firstToken": "P",
+    "offloadTokens": 0,
+    "continuous": true,
+    "draftSteps": 0
+  },
+  "slo": { "ttftP99Ms": 2000, "itlP99Ms": 60, "e2eP99Ms": null },
+  "pd": {
+    "mode": "split",
+    "budget": 1024,
+    "initialP": 512,
+    "pDeviceId": "toy-chip-v1",
+    "dDeviceId": "toy-chip-v1",
+    "linkGBs": 100,
+    "setupUs": 10
+  },
+  "seed": 42
+}

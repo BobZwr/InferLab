@@ -1,0 +1,174 @@
+import { asReason } from "../schema/errors";
+import { SceneValidationError, parseScene } from "../schema/scene";
+import { estimateCandidate, scanScene } from "../core/engine";
+import { searchPd } from "../search/pd";
+import { hardwareSensitivity, sequenceSensitivity, epSensitivity, batchSensitivity, precisionSensitivity } from "../search/sensitivity";
+import { simulateReplay } from "../replay/simulator";
+import { getEfficiency } from "../catalog";
+import type { RejectionSummary } from "../schema/types";
+import type { SensitivityRow } from "../search/sensitivity";
+import type { ReplyMsg, RunRequest } from "./messages";
+
+const delay = (ms = 0) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export async function executeJob(
+  message: RunRequest,
+  emit: (reply: ReplyMsg) => void,
+  cancelled: () => boolean,
+): Promise<void> {
+  const runId = message.runId;
+  const check = () => {
+    if (cancelled()) {
+      emit({ type: "cancelled", runId });
+      return true;
+    }
+    return false;
+  };
+  try {
+    if (check()) return;
+    const scene = parseScene(message.scene);
+    const options = message.options;
+    if (message.job === "single") {
+      const deviceId = options.deviceId ?? scene.devices[0];
+      const candidate = estimateCandidate({
+        scene,
+        deviceId,
+        parallel: options.parallel,
+        batchPerReplica: options.batchPerReplica,
+      });
+      emit({
+        type: "partial",
+        runId,
+        batchId: 0,
+        done: 1,
+        total: 1,
+        rows: [candidate],
+      });
+      emit({ type: "done", runId, candidates: [candidate], rejected: [], coverage: null });
+      return;
+    }
+    if (message.job === "scan") {
+      const result = scanScene(scene, {
+        maxCandidates: options.maxCandidates ?? 240,
+        grid: options.scanGrid,
+      });
+      const chunkSize = 25;
+      for (let index = 0; index < result.candidates.length; index += chunkSize) {
+        if (check()) return;
+        emit({
+          type: "partial",
+          runId,
+          batchId: Math.floor(index / chunkSize),
+          done: Math.min(result.candidates.length, index + chunkSize),
+          total: result.candidates.length,
+          rows: result.candidates.slice(index, index + chunkSize),
+        });
+        await delay();
+      }
+      if (check()) return;
+      emit({
+        type: "done",
+        runId,
+        candidates: result.candidates,
+        rejected: result.rejected,
+        coverage: result.coverage,
+      });
+      return;
+    }
+    if (message.job === "pd") {
+      let pCandidates = options.pCandidates ?? [];
+      let dCandidates = options.dCandidates ?? [];
+      const rejected: RejectionSummary[] = [];
+      if (pCandidates.length === 0) {
+        const scan = scanScene(
+          { ...scene, devices: [scene.pd.pDeviceId] },
+          { maxCandidates: options.maxCandidates ?? 80 },
+        );
+        pCandidates = scan.candidates;
+        rejected.push(...scan.rejected);
+      }
+      if (dCandidates.length === 0) {
+        const scan = scanScene(
+          { ...scene, devices: [scene.pd.dDeviceId] },
+          { maxCandidates: options.maxCandidates ?? 80 },
+        );
+        dCandidates = scan.candidates;
+        rejected.push(...scan.rejected);
+      }
+      if (check()) return;
+      const efficiency = getEfficiency(scene.efficiencyId);
+      const result = searchPd(scene, pCandidates, dCandidates, {
+        budget: options.budget ?? scene.pd.budget,
+        step: options.step ?? 8,
+        linkGBs: options.linkGBs ?? scene.pd.linkGBs,
+        setupUs: options.setupUs ?? scene.pd.setupUs,
+        arrivalRps: options.arrivalRps ?? scene.workload.arrivalRps,
+        firstToken: options.firstToken ?? scene.runtime.firstToken,
+        slo: scene.slo,
+        netEfficiency: scene.mode === "theory" ? 1 : efficiency.network,
+        maxResults: options.maxResults ?? 40,
+      });
+      emit({
+        type: "done",
+        runId,
+        rejected,
+        coverage: null,
+        pd: result.candidates,
+      });
+      return;
+    }
+    if (message.job === "replay") {
+      if (!options.replayPlan || !options.requests) {
+        throw new Error("replay 缺少 replayPlan 或 requests");
+      }
+      const replay = simulateReplay(
+        options.replayPlan,
+        options.requests,
+        scene,
+        options.replayOptions ?? {},
+      );
+      if (check()) return;
+      emit({ type: "done", runId, replay });
+      return;
+    }
+    if (message.job === "sensitivity") {
+      const request = options.sensitivity;
+      if (!request) throw new Error("sensitivity 缺少参数");
+      let rows: SensitivityRow[];
+      if (request.kind === "hardware") {
+        rows = hardwareSensitivity(
+          scene,
+          request.deviceId,
+          undefined,
+          request.multipliers,
+        );
+      } else if (request.kind === "sequence") {
+        rows = sequenceSensitivity(scene, request.deviceId, request.lengths);
+      } else if (request.kind === "batch") {
+        rows = batchSensitivity(scene, request.deviceId, request.batches);
+      } else if (request.kind === "precision") {
+        rows = precisionSensitivity(scene, request.deviceId);
+      } else {
+        rows = epSensitivity(scene, request.deviceId, request.eps);
+      }
+      if (check()) return;
+      emit({ type: "done", runId, sensitivity: rows });
+      return;
+    }
+    throw new Error(`未知任务 ${String(message.job)}`);
+  } catch (error) {
+    if (error instanceof SceneValidationError && error.reasons.length > 0) {
+      const why = error.reasons[0];
+      emit({
+        type: "error",
+        runId,
+        code: why.code,
+        path: why.path,
+        message: error.reasons.map((item) => `${item.path}: ${item.detail}`).join("; "),
+      });
+      return;
+    }
+    const why = asReason(error);
+    emit({ type: "error", runId, code: why.code, path: why.path, message: why.detail });
+  }
+}

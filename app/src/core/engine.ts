@@ -1,0 +1,635 @@
+import type {
+  Bound,
+  Candidate,
+  CandidatePlan,
+  DeviceSpec,
+  MemoryBreakdown,
+  OpCost,
+  Parallel,
+  Reason,
+  RejectionSummary,
+  ScanCoverage,
+  ScanResult,
+  Scene,
+  Status,
+  TopologySpec,
+} from "../schema/types";
+import { reason } from "../schema/types";
+import { ErrorCodes, EstimatorError, asReason } from "../schema/errors";
+import { hashObject } from "../schema/hash";
+import { EFFICIENCIES, getDevice, getEfficiency, getModel, getTopology } from "../catalog";
+import { compileModel } from "./ir/compile";
+import { buildPlacement, worldSize, type Placement } from "./placement/ranks";
+import { resolvePrecision, averageBytesPerElement } from "./ir/shapes";
+import { buildStageOps, type StageOpsResult } from "./ir/ops";
+import { estimateMemory } from "./schedule/memory";
+import { pipelineLatency, pipelineTime } from "./schedule/timeline";
+
+export interface EstimateOptions {
+  scene: Scene;
+  deviceId: string;
+  parallel?: Parallel;
+  batchPerReplica?: number;
+  replicas?: number;
+  sceneHash?: string;
+  deviceOverride?: DeviceSpec;
+  topologyOverride?: TopologySpec;
+}
+
+export interface ScanGrid {
+  tp?: number[];
+  pp?: number[];
+  dp?: number[];
+  ep?: number[];
+  pcp?: number[];
+  dcp?: number[];
+  batch?: number[];
+}
+
+export interface ScanOptions {
+  maxCandidates?: number;
+  batches?: number[];
+  includeBaseline?: boolean;
+  grid?: ScanGrid;
+}
+
+function makePlan(
+  deviceId: string,
+  topologyId: string,
+  parallel: Parallel,
+  batchPerReplica: number,
+  replicas: number,
+): CandidatePlan {
+  const usedCards = worldSize(parallel) * Math.max(1, replicas);
+  const id = hashObject({
+    deviceId,
+    topologyId,
+    parallel,
+    batchPerReplica,
+    replicas,
+  }).slice(0, 16);
+  return {
+    id,
+    deviceId,
+    topologyId,
+    parallel,
+    batchPerReplica,
+    replicas: Math.max(1, replicas),
+    usedCards,
+  };
+}
+
+function statusForCode(code: string): Status {
+  if (code === ErrorCodes.oom) return "OOM";
+  if (
+    code === ErrorCodes.epDivisibility ||
+    code === ErrorCodes.dcpDivisibility ||
+    code === ErrorCodes.headDivisibility ||
+    code === ErrorCodes.worldOverflow ||
+    code === ErrorCodes.prefixExceedsPrompt ||
+    code === ErrorCodes.schemaInvalid
+  ) {
+    return "INVALID";
+  }
+  if (
+    code === ErrorCodes.unknownModel ||
+    code === ErrorCodes.unknownDevice ||
+    code === ErrorCodes.unknownTopology ||
+    code === ErrorCodes.unknownSpec
+  ) {
+    return "UNKNOWN";
+  }
+  if (
+    code === ErrorCodes.unsupportedDtype ||
+    code === ErrorCodes.unsupportedCrossDomain ||
+    code === ErrorCodes.unsupportedTopology
+  ) {
+    return "UNSUPPORTED";
+  }
+  return "UNKNOWN";
+}
+
+function failedCandidate(
+  plan: CandidatePlan,
+  sceneHash: string,
+  error: unknown,
+): Candidate {
+  const why = asReason(error);
+  return {
+    id: plan.id,
+    sceneHash,
+    deviceId: plan.deviceId,
+    plan,
+    cards: plan.usedCards,
+    status: statusForCode(why.code),
+    peakBytes: null,
+    peakBreakdown: null,
+    ttftS: null,
+    serviceTtftS: null,
+    queueWaitS: null,
+    tpotS: null,
+    itlS: null,
+    e2eS: null,
+    promptTps: null,
+    outputTps: null,
+    qps: null,
+    singleUserTps: null,
+    stageTimesS: [],
+    prefillBatchS: null,
+    decodeBatchS: null,
+    utilization: null,
+    queueStable: false,
+    bottleneck: null,
+    opCosts: [],
+    fusionSavings: [],
+    reasons: [why],
+    warnings: [],
+  };
+}
+
+function maxOrZero(values: number[]): number {
+  return values.length ? Math.max(...values) : 0;
+}
+
+function boundTotals(ops: OpCost[]): Record<Bound, number> {
+  const totals: Record<Bound, number> = {
+    compute: 0,
+    hbm: 0,
+    l2: 0,
+    network: 0,
+    host: 0,
+    fixed: 0,
+  };
+  for (const op of ops) totals[op.bound] += op.durationS;
+  return totals;
+}
+
+function dominantBound(totals: Record<Bound, number>): Bound | null {
+  let best: Bound | null = null;
+  let max = 0;
+  for (const [bound, value] of Object.entries(totals) as Array<[Bound, number]>) {
+    if (value > max) {
+      max = value;
+      best = bound;
+    }
+  }
+  return max > 0 ? best : null;
+}
+
+export function kvPerRequestBytes(placement: Placement, tokens: number): number {
+  const model = placement.model;
+  const p = placement.scene.parallel;
+  const dq = model.headDim;
+  const dv = model.headDim;
+  const dim =
+    model.attention === "MLA" && model.mla
+      ? model.mla.kvLoraRank + model.mla.ropeDim
+      : placement.localKvHeads * (dq + dv);
+  return (
+    (tokens * dim * averageBytesPerElement(placement.precision.kv.storage)) /
+    Math.max(1, p.dcp)
+  );
+}
+
+export function estimateCandidate(options: EstimateOptions): Candidate {
+  const scene = options.scene;
+  const parallel = options.parallel ?? scene.parallel;
+  const batch = options.batchPerReplica ?? scene.workload.batchPerReplica;
+  const replicas = Math.max(1, options.replicas ?? 1);
+  const topology = options.topologyOverride ?? getTopology(scene.topologyId);
+  const plan = makePlan(
+    options.deviceId,
+    scene.topologyId,
+    parallel,
+    batch,
+    replicas,
+  );
+  const sceneHash = options.sceneHash ?? hashObject(scene);
+
+  try {
+    if (!Number.isInteger(batch) || batch <= 0) {
+      throw new EstimatorError(ErrorCodes.schemaInvalid, "workload.batchPerReplica", "批量必须为正整数");
+    }
+    const model = getModel(scene.modelId);
+    if (!model) {
+      throw new EstimatorError(ErrorCodes.unknownModel, "modelId", `未知模型 ${scene.modelId}`);
+    }
+    const device = options.deviceOverride ?? getDevice(options.deviceId);
+    if (!device) {
+      throw new EstimatorError(
+        ErrorCodes.unknownDevice,
+        "devices",
+        `未知设备 ${options.deviceId}`,
+      );
+    }
+    if (!topology) {
+      throw new EstimatorError(
+        ErrorCodes.unknownTopology,
+        "topologyId",
+        `未知拓扑 ${scene.topologyId}`,
+      );
+    }
+    const precision = resolvePrecision(scene.precision, device);
+    const placement = buildPlacement(scene, model, device, topology, precision);
+    const compiled = compileModel(model);
+    const efficiency =
+      scene.mode === "theory" ? EFFICIENCIES["theory-v1"] : getEfficiency(scene.efficiencyId);
+    const warnings: string[] = [];
+    if (model.support === "synthetic") warnings.push("模型为合成资产，不可用于选型或采购决策。");
+    if (device.support === "synthetic") warnings.push("设备为合成资产，不可用于选型或采购决策。");
+    if (scene.mode === "expected" && (!scene.efficiencyId || efficiency.assumed)) {
+      warnings.push(`使用${efficiency.assumed ? "假设" : ""}效率档 ${efficiency.id}；结果不是校准值。`);
+    }
+    warnings.push(...precision.notes, ...placement.notes, ...compiled.warnings);
+    if (scene.runtime.firstToken === "D") {
+      warnings.push("首 token 由 D 侧生成：交接和首个 D 步进入 TTFT。");
+    }
+    if (scene.runtime.draftSteps > 0) {
+      warnings.push("投机解码未接入首版估算；draftSteps 仅记录，不改变结果。");
+    }
+    if (scene.runtime.offloadTokens > 0) {
+      warnings.push("KV 卸载未接入首版估算；offloadTokens 仅记录。");
+    }
+    if (scene.runtime.prefixTokens > 0) {
+      warnings.push("Prefix 命中按 HBM 读取近似；远端加载排队未接入。");
+    }
+    if (!scene.runtime.continuous) {
+      warnings.push("连续批处理关闭；当前估算仍按批处理口径。");
+    }
+    if (model.window !== null) {
+      warnings.push(`滑动窗口 ${model.window} 已用于有效注意力对数。`);
+    }
+    if (model.attention === "MLA") {
+      warnings.push("MLA 为吸收路径简化代理，需用真实 shape 夹具复核。");
+    }
+
+    const stages = placement.layersPerStage;
+    const maxStage = stages.length - 1;
+    const promptPerRank = Math.ceil(scene.workload.prompt / parallel.pcp);
+    const microBatched = parallel.pp > 1;
+    const opBatchP = microBatched ? 1 : batch;
+    const opBatchD = microBatched ? 1 : batch;
+    const opTokensP = opBatchP * promptPerRank;
+    const opTokensD = opBatchD;
+    const kvLenD = scene.runtime.prefixTokens + scene.workload.prompt + scene.workload.output - 1;
+    const pResults: StageOpsResult[] = stages.map((layers, stage) =>
+      buildStageOps({
+        placement,
+        compiled,
+        efficiency,
+        phase: "P",
+        stage,
+        stageLayers: layers,
+        opBatch: opBatchP,
+        opTokens: opTokensP,
+        prompt: scene.workload.prompt,
+        prefix: scene.runtime.prefixTokens,
+        kvLen: scene.runtime.prefixTokens + scene.workload.prompt,
+        firstToken: scene.runtime.firstToken,
+        microBatched,
+        maxStage,
+      }),
+    );
+    const dResults: StageOpsResult[] = stages.map((layers, stage) =>
+      buildStageOps({
+        placement,
+        compiled,
+        efficiency,
+        phase: "D",
+        stage,
+        stageLayers: layers,
+        opBatch: opBatchD,
+        opTokens: opTokensD,
+        prompt: scene.workload.prompt,
+        prefix: scene.runtime.prefixTokens,
+        kvLen: Math.max(1, kvLenD),
+        firstToken: scene.runtime.firstToken,
+        microBatched,
+        maxStage,
+      }),
+    );
+    const stageTimesP = pResults.map((result) => result.stageS);
+    const stageTimesD = dResults.map((result) => result.stageS);
+    const prefillLatency = pipelineLatency(stageTimesP);
+    const prefillPipelineS =
+      parallel.pp > 1 ? pipelineTime(stageTimesP, batch) : prefillLatency;
+    const decodeLatency = pipelineLatency(stageTimesD);
+    const decodePipelineS =
+      parallel.pp > 1 ? pipelineTime(stageTimesD, batch) : decodeLatency;
+    const promptTps = (batch * parallel.dp * scene.workload.prompt) / Math.max(1e-12, prefillPipelineS);
+    const outputTps = (batch * parallel.dp) / Math.max(1e-12, decodePipelineS);
+    const qps = outputTps / scene.workload.output;
+    const tpotS = decodeLatency;
+    const singleUserTps = tpotS > 0 ? 1 / tpotS : null;
+    const netEff = scene.mode === "theory" ? 1 : efficiency.network;
+    const handoffS =
+      scene.runtime.firstToken === "D" && scene.pd.mode === "split"
+        ? scene.pd.setupUs / 1e6 +
+          kvPerRequestBytes(placement, scene.workload.prompt + scene.runtime.prefixTokens) /
+            Math.max(1, scene.pd.linkGBs * 1e9 * netEff)
+        : 0;
+    const serviceTtftS =
+      prefillPipelineS + handoffS + (scene.runtime.firstToken === "D" ? decodeLatency : 0);
+    const lambda = scene.workload.arrivalRps;
+    const mu = qps;
+    let rho = 0;
+    let queueStable = true;
+    let queueWaitS: number | null = 0;
+    if (!Number.isFinite(mu) || mu <= 0) {
+      queueStable = false;
+      queueWaitS = null;
+    } else if (lambda === 0) {
+      rho = 0;
+      queueWaitS = 0;
+    } else {
+      rho = lambda / mu;
+      if (rho >= 1) {
+        queueStable = false;
+        queueWaitS = null;
+      } else {
+        queueWaitS = Math.max(0, Math.log(rho / 0.01) / (mu - lambda));
+      }
+    }
+    const ttftS = queueStable && queueWaitS !== null ? serviceTtftS + queueWaitS : null;
+    const itlS = tpotS;
+    const e2eS = ttftS !== null ? ttftS + Math.max(0, scene.workload.output - 1) * itlS : null;
+
+    const maxStageLayers = stages.reduce(
+      (best, layers) => (layers.length > best.length ? layers : best),
+      stages[0] ?? [],
+    );
+    const commP = maxOrZero(pResults.map((result) => result.maxWire));
+    const commD = maxOrZero(dResults.map((result) => result.maxWire));
+    const memoryP = estimateMemory({
+      placement,
+      phase: "P",
+      batch,
+      residentTokens: scene.runtime.prefixTokens + scene.workload.prompt,
+      tokensForOps: opTokensP,
+      commBytes: commP,
+      expected: scene.mode === "expected",
+      stageLayers: maxStageLayers,
+    });
+    const memoryD = estimateMemory({
+      placement,
+      phase: "D",
+      batch,
+      residentTokens:
+        scene.runtime.prefixTokens + scene.workload.prompt + scene.workload.output,
+      tokensForOps: opTokensD,
+      commBytes: commD,
+      expected: scene.mode === "expected",
+      stageLayers: maxStageLayers,
+    });
+    const peakBreakdown: MemoryBreakdown =
+      memoryP.totalBytes >= memoryD.totalBytes ? memoryP : memoryD;
+    const allOps = [...pResults.flatMap((result) => result.ops), ...dResults.flatMap((result) => result.ops)];
+    const allSavings = [
+      ...pResults.flatMap((result) => result.savings),
+      ...dResults.flatMap((result) => result.savings),
+    ];
+    const bottleneck = dominantBound(boundTotals(allOps));
+    const reasons: Reason[] = [];
+    let status: Status = "OK";
+    if (peakBreakdown.totalBytes > device.memoryBytes) {
+      status = "OOM";
+      reasons.push(
+        reason(
+          ErrorCodes.oom,
+          "memory.peakBytes",
+          `峰值 ${peakBreakdown.totalBytes} B 超过 ${device.memoryBytes} B，差额 ${peakBreakdown.totalBytes - device.memoryBytes} B`,
+        ),
+      );
+    }
+    if (!queueStable) {
+      if (status === "OK") status = "SLO_FAIL";
+      reasons.push(
+        reason(
+          ErrorCodes.queueUnstable,
+          "workload.arrivalRps",
+          `ρ=${Number.isFinite(rho) ? rho.toFixed(3) : "∞"} ≥ 1，稳态 p99 不可定义`,
+        ),
+      );
+    }
+    if (status !== "OOM") {
+      if (
+        scene.slo.ttftP99Ms !== null &&
+        ttftS !== null &&
+        ttftS * 1000 > scene.slo.ttftP99Ms
+      ) {
+        status = "SLO_FAIL";
+        reasons.push(
+          reason(
+            ErrorCodes.sloTtft,
+            "slo.ttftP99Ms",
+            `TTFT p99 ${(ttftS * 1000).toFixed(1)} ms > ${scene.slo.ttftP99Ms} ms`,
+          ),
+        );
+      }
+      if (
+        scene.slo.itlP99Ms !== null &&
+        itlS * 1000 > scene.slo.itlP99Ms
+      ) {
+        status = "SLO_FAIL";
+        reasons.push(
+          reason(
+            ErrorCodes.sloItl,
+            "slo.itlP99Ms",
+            `ITL ${(itlS * 1000).toFixed(2)} ms > ${scene.slo.itlP99Ms} ms`,
+          ),
+        );
+      }
+      if (
+        scene.slo.e2eP99Ms !== null &&
+        e2eS !== null &&
+        e2eS * 1000 > scene.slo.e2eP99Ms
+      ) {
+        status = "SLO_FAIL";
+        reasons.push(
+          reason(
+            ErrorCodes.sloE2e,
+            "slo.e2eP99Ms",
+            `E2E p99 ${(e2eS * 1000).toFixed(1)} ms > ${scene.slo.e2eP99Ms} ms`,
+          ),
+        );
+      }
+    }
+
+    return {
+      id: plan.id,
+      sceneHash,
+      deviceId: device.id,
+      plan,
+      cards: plan.usedCards,
+      status,
+      peakBytes: peakBreakdown.totalBytes,
+      peakBreakdown,
+      ttftS,
+      serviceTtftS,
+      queueWaitS,
+      tpotS,
+      itlS,
+      e2eS,
+      promptTps,
+      outputTps,
+      qps,
+      singleUserTps,
+      stageTimesS: stageTimesP,
+      prefillBatchS: prefillPipelineS,
+      decodeBatchS: decodePipelineS,
+      utilization: queueStable ? rho : null,
+      queueStable,
+      bottleneck,
+      opCosts: allOps,
+      fusionSavings: allSavings,
+      reasons,
+      warnings,
+    };
+  } catch (error) {
+    return failedCandidate(plan, sceneHash, error);
+  }
+}
+
+function divisors(value: number): number[] {
+  const out: number[] = [];
+  for (let i = 1; i <= value; i++) if (value % i === 0) out.push(i);
+  return out;
+}
+
+function planKey(parallel: Parallel, batch: number): string {
+  return `${parallel.tp}|${parallel.pp}|${parallel.dp}|${parallel.pcp}|${parallel.dcp}|${parallel.ep}|${batch}`;
+}
+
+function recordRejection(
+  map: Map<string, RejectionSummary>,
+  candidate: Candidate,
+): void {
+  const why = candidate.reasons[0];
+  if (!why) return;
+  const existing = map.get(why.code);
+  if (existing) existing.count++;
+  else
+    map.set(why.code, {
+      code: why.code,
+      count: 1,
+      examplePath: why.path,
+      detail: why.detail,
+    });
+}
+
+export function scanScene(scene: Scene, options: ScanOptions = {}): ScanResult {
+  const maxCandidates = Math.max(1, options.maxCandidates ?? 240);
+  const model = getModel(scene.modelId);
+  const topology = getTopology(scene.topologyId);
+  const rejected = new Map<string, RejectionSummary>();
+  const sceneHash = hashObject(scene);
+  if (!model || !topology) {
+    const missing = !model
+      ? reason(ErrorCodes.unknownModel, "modelId", `未知模型 ${scene.modelId}`)
+      : reason(ErrorCodes.unknownTopology, "topologyId", `未知拓扑 ${scene.topologyId}`);
+    rejected.set(missing.code, {
+      code: missing.code,
+      count: 1,
+      examplePath: missing.path,
+      detail: missing.detail,
+    });
+    const coverage: ScanCoverage = {
+      considered: 0,
+      attempted: 0,
+      valid: 0,
+      truncated: false,
+      grid: "none",
+    };
+    return { candidates: [], rejected: [...rejected.values()], coverage };
+  }
+  const grid = options.grid ?? {};
+  const tpList = (grid.tp ?? divisors(model.qHeads)).filter(
+    (tp) => tp > 0 && tp <= Math.min(8, topology.cards),
+  );
+  const ppList = (grid.pp ?? [1, 2, 3, 4]).filter((pp) => pp > 0 && pp <= model.numLayers);
+  const dpList = (grid.dp ?? [1, 2, 4]).filter((dp) => dp > 0);
+  const epList =
+    grid.ep ??
+    (model.ffn === "moe"
+      ? [1, 2, 4, 8].filter((ep) => ep <= model.experts)
+      : [1]);
+  const pcpList = (grid.pcp ?? [1]).filter((pcp) => pcp > 0);
+  const dcpList = (grid.dcp ?? [1]).filter((dcp) => dcp > 0);
+  const batchList = options.batches ?? grid.batch ?? [1, 2, 4, 8, 16];
+  const combinations: Array<{ parallel: Parallel; batch: number }> = [];
+  const seen = new Set<string>();
+  const push = (parallel: Parallel, batch: number) => {
+    const key = planKey(parallel, batch);
+    if (seen.has(key)) return;
+    if (worldSize(parallel) > topology.cards) return;
+    if (model.qHeads % parallel.tp !== 0) return;
+    if ((parallel.tp * parallel.dp) % parallel.ep !== 0) return;
+    if (parallel.tp % parallel.dcp !== 0) return;
+    seen.add(key);
+    combinations.push({ parallel, batch });
+  };
+  if (options.includeBaseline !== false) {
+    push(scene.parallel, scene.workload.batchPerReplica);
+  }
+  for (const tp of tpList) {
+    for (const pp of ppList) {
+      for (const dp of dpList) {
+        for (const ep of epList) {
+          if (ep > tp * dp) continue;
+          for (const pcp of pcpList) {
+            for (const dcp of dcpList) {
+              for (const batch of batchList) {
+                push({ tp, pp, dp, pcp, dcp, ep }, batch);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  combinations.sort((a, b) => {
+    const wa = worldSize(a.parallel);
+    const wb = worldSize(b.parallel);
+    return wa - wb || a.parallel.tp - b.parallel.tp || a.parallel.pp - b.parallel.pp || b.batch - a.batch;
+  });
+  const baselineKey = planKey(scene.parallel, scene.workload.batchPerReplica);
+  const baselineIndex = combinations.findIndex(
+    (item) => planKey(item.parallel, item.batch) === baselineKey,
+  );
+  if (baselineIndex > 0) {
+    const [baseline] = combinations.splice(baselineIndex, 1);
+    combinations.unshift(baseline);
+  }
+  const candidates: Candidate[] = [];
+  let attempted = 0;
+  outer: for (const combo of combinations) {
+    for (const deviceId of scene.devices) {
+      if (attempted >= maxCandidates) break outer;
+      attempted++;
+      const candidate = estimateCandidate({
+        scene,
+        deviceId,
+        parallel: combo.parallel,
+        batchPerReplica: combo.batch,
+        sceneHash,
+      });
+      if (
+        candidate.status === "INVALID" ||
+        candidate.status === "UNSUPPORTED" ||
+        candidate.status === "UNKNOWN"
+      ) {
+        recordRejection(rejected, candidate);
+      } else {
+        candidates.push(candidate);
+      }
+    }
+  }
+  const coverage: ScanCoverage = {
+    considered: combinations.length * scene.devices.length,
+    attempted,
+    valid: candidates.length,
+    truncated: attempted < combinations.length * scene.devices.length,
+    grid: `TP[${tpList.join(",")}] PP[${ppList.join(",")}] DP[${dpList.join(",")}] PCP[${pcpList.join(",")}] DCP[${dcpList.join(",")}] EP[${epList.join(",")}] batch[${batchList.join(",")}]`,
+  };
+  return { candidates, rejected: [...rejected.values()], coverage };
+}

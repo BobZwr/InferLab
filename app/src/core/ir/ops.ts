@@ -1,0 +1,623 @@
+import type {
+  EfficiencyProfile,
+  FusionSaving,
+  OpCost,
+  Phase,
+} from "../../schema/types";
+import type { CompiledModel } from "./types";
+import type { Placement } from "../placement/ranks";
+import { groupMembers, rankOf } from "../placement/ranks";
+import { averageBytesPerElement, storageBytes } from "./shapes";
+import { gemmCost } from "../cost/gemm";
+import { attentionCost } from "../cost/attention";
+import { vectorCost } from "../cost/vector";
+import { commCost } from "../cost/comm";
+import { type CostContext, effectiveRates, finishOp } from "../cost/common";
+import { effectivePairs } from "./pairs";
+
+export interface StageOpsInput {
+  placement: Placement;
+  compiled: CompiledModel;
+  efficiency: EfficiencyProfile;
+  phase: Phase;
+  stage: number;
+  stageLayers: number[];
+  opBatch: number;
+  opTokens: number;
+  prompt: number;
+  prefix: number;
+  kvLen: number;
+  firstToken: "P" | "D";
+  microBatched: boolean;
+  maxStage: number;
+}
+
+export interface StageOpsResult {
+  ops: OpCost[];
+  savings: FusionSaving[];
+  boundary: OpCost | null;
+  maxWire: number;
+  stageS: number;
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+export function buildStageOps(input: StageOpsInput): StageOpsResult {
+  const { placement, compiled, efficiency, phase, stage } = input;
+  const model = compiled.model;
+  const p = placement.scene.parallel;
+  const pcp = phase === "P" ? p.pcp : 1;
+  const dcp = p.dcp;
+  const opBatch = Math.max(1, input.opBatch);
+  const tokens = Math.max(1, input.opTokens);
+  const localQueries = Math.max(1, Math.ceil(input.prompt / pcp));
+  const cpIndex = pcp > 1 ? pcp - 1 : 0;
+  const window = model.window;
+  const dq = model.headDim;
+  const dv = model.headDim;
+  const localQ = model.qHeads / p.tp;
+  const localKv = placement.localKvHeads;
+  const localI = Math.ceil(model.intermediate / p.tp);
+  const sharedI = Math.ceil((model.sharedIntermediate ?? model.moeIntermediate) / p.tp);
+  const localVocab = Math.ceil(model.vocab / p.tp);
+  const acts = averageBytesPerElement(placement.precision.activation.storage);
+  const rates = effectiveRates({
+    device: placement.device,
+    topology: placement.topology,
+    precision: placement.precision,
+    efficiency,
+    mode: placement.scene.mode,
+    phase,
+    rank: 0,
+    layer: 0,
+  });
+  const ops: OpCost[] = [];
+  const savings: FusionSaving[] = [];
+  let maxWire = 0;
+  const occurrence = new Map<string, number>();
+  const coord = { tp: 0, pp: stage, dp: 0, cp: 0 };
+  const tpGroup = groupMembers(p, "tp", coord);
+  const epGroup = groupMembers(p, "ep", coord);
+  const dcpGroup = groupMembers(p, "dcp", coord);
+  const pcpGroup = groupMembers(p, "pcp", coord);
+
+  const makeCtx = (layer: number): CostContext => ({
+    device: placement.device,
+    topology: placement.topology,
+    precision: placement.precision,
+    efficiency,
+    mode: placement.scene.mode,
+    phase,
+    rank: 0,
+    layer,
+  });
+  const nextId = (layer: number, kind: string): string => {
+    const key = `${layer}:${kind}`;
+    const n = occurrence.get(key) ?? 0;
+    occurrence.set(key, n + 1);
+    const layerPart = layer < 0 ? (layer === -1 ? "input" : "output") : `L${pad2(layer)}`;
+    return `${phase}/S${stage}/${layerPart}/${kind}/${n}/r0`;
+  };
+  const add = (op: OpCost) => {
+    ops.push(op);
+    maxWire = Math.max(maxWire, op.wireBytes);
+  };
+
+  if (phase === "P" && stage === 0) {
+    const id = nextId(-1, "embedding");
+    add(
+      vectorCost(makeCtx(-1), {
+        id,
+        elements: tokens * model.hidden,
+        instructions: 1,
+        readBytes:
+          storageBytes(tokens * model.hidden, placement.precision.weight.storage) +
+          tokens * model.hidden * acts,
+        writeBytes: tokens * model.hidden * acts,
+        kind: "embedding",
+        formulaId: "vector.embedding.v1",
+        sourceIds: [id],
+        assumptions: ["Embedding 以 gather 计；权重常驻不重复计入 HBM"],
+      }),
+    );
+  }
+
+  for (const layerIndex of input.stageLayers) {
+    const layerKind = model.layerTypes[layerIndex] ?? "dense";
+    const ctx = makeCtx(layerIndex);
+    const norm1 = vectorCost(ctx, {
+      id: nextId(layerIndex, "norm1"),
+      elements: tokens * model.hidden,
+      instructions: 4,
+      readBytes: tokens * model.hidden * acts,
+      writeBytes: tokens * model.hidden * acts,
+      kind: "norm",
+      formulaId: "vector.rmsnorm.v1",
+      sourceIds: ["norm1"],
+      assumptions: ["RMSNorm 4 指令/元素"],
+    });
+    add(norm1);
+
+    const firstGemmOps: OpCost[] = [];
+    if (model.attention === "MLA" && model.mla) {
+      const qDown = gemmCost(ctx, {
+        id: nextId(layerIndex, "mla_q_down"),
+        M: tokens,
+        N: model.mla.qLoraRank,
+        K: model.hidden,
+        kind: "mla_q_down",
+        sourceIds: ["q_lora_down"],
+        assumptions: ["MLA 低秩 Q 投影"],
+      });
+      const qUp = gemmCost(ctx, {
+        id: nextId(layerIndex, "mla_q_up"),
+        M: tokens,
+        N: localQ * dq,
+        K: model.mla.qLoraRank,
+        kind: "mla_q_up",
+        sourceIds: ["q_lora_up"],
+      });
+      const kvDown = gemmCost(ctx, {
+        id: nextId(layerIndex, "mla_kv_down"),
+        M: tokens,
+        N: model.mla.kvLoraRank + model.mla.ropeDim,
+        K: model.hidden,
+        kind: "mla_kv_down",
+        sourceIds: ["kv_lora_down"],
+        assumptions: ["KV 压缩缓存只存 latent + RoPE"],
+      });
+      add(qDown);
+      add(qUp);
+      add(kvDown);
+      firstGemmOps.push(qDown);
+    } else {
+      const qkv = gemmCost(ctx, {
+        id: nextId(layerIndex, "qkv"),
+        M: tokens,
+        N: localQ * dq + 2 * localKv * dq,
+        K: model.hidden,
+        kind: "qkv",
+        sourceIds: ["q", "k", "v"],
+        assumptions: ["QKV 合并为一次 GEMM；Q 头按 TP 切，KV 头不足时复制"],
+      });
+      add(qkv);
+      firstGemmOps.push(qkv);
+      add(
+        vectorCost(ctx, {
+          id: nextId(layerIndex, "rope"),
+          elements: tokens * localQ * dq,
+          instructions: 4,
+          readBytes: tokens * localQ * dq * acts,
+          writeBytes: tokens * localQ * dq * acts,
+          kind: "rope",
+          formulaId: "vector.rope.v1",
+          sourceIds: ["rope"],
+        }),
+      );
+    }
+
+    if (phase === "P" && input.prefix > 0) {
+      const kvDim = model.attention === "MLA" && model.mla ? model.mla.kvLoraRank + model.mla.ropeDim : localKv * (dq + dv);
+      const bytes = storageBytes(opBatch * input.prefix * kvDim / Math.max(1, dcp), placement.precision.kv.storage);
+      add(
+        finishOp(ctx, {
+          id: nextId(layerIndex, "prefix_load"),
+          kind: "prefix_load",
+          opClass: "memory",
+          shape: { tokens: input.prefix, kvDim },
+          dtype: placement.precision.kv.storage,
+          unit: "byte",
+          hbmBytes: bytes,
+          hbmS: bytes / Math.max(1, placement.device.hbmBw * rates.hbm),
+          fixedS: placement.device.launchS,
+          formulaId: "memory.prefix.v1",
+          inputs: { prefixTokens: input.prefix, bytes, dcp },
+          assumptions: ["Prefix 命中按块对齐；远端加载按 HBM 读取近似"],
+          sourceIds: ["prefix"],
+        }),
+      );
+    }
+
+    const pPerReq = effectivePairs(
+      localQueries,
+      input.prefix + cpIndex * localQueries,
+      window,
+    );
+    const aTotal =
+      phase === "P"
+        ? (opBatch * pPerReq) / Math.max(1, dcp)
+        : (opBatch * Math.min(input.kvLen, window ?? input.kvLen)) / Math.max(1, dcp);
+    const lkv =
+      phase === "P"
+        ? (opBatch * (input.prefix + input.prompt)) / Math.max(1, dcp)
+        : (opBatch * input.kvLen) / Math.max(1, dcp);
+    const attention = attentionCost(ctx, {
+      id: nextId(layerIndex, "attention"),
+      A: aTotal,
+      Lq: tokens,
+      Lkv: lkv,
+      Hq: localQ,
+      Hkv: localKv,
+      dq,
+      dv,
+      batch: opBatch,
+      ...(model.attention === "MLA" && model.mla
+        ? { mlaDkv: model.mla.kvLoraRank + model.mla.ropeDim }
+        : {}),
+      sourceIds: ["attention"],
+    });
+    add(attention);
+
+    const kvWriteElements =
+      model.attention === "MLA" && model.mla
+        ? (opBatch * (phase === "P" ? localQueries : 1) * (model.mla.kvLoraRank + model.mla.ropeDim)) /
+          Math.max(1, dcp)
+        : (opBatch *
+            (phase === "P" ? localQueries : 1) *
+            localKv *
+            (dq + dv)) /
+          Math.max(1, dcp);
+    add(
+      vectorCost(ctx, {
+        id: nextId(layerIndex, "kv_write"),
+        elements: kvWriteElements,
+        instructions: 1,
+        readBytes: 0,
+        writeBytes: storageBytes(kvWriteElements, placement.precision.kv.storage),
+        kind: "kv_write",
+        formulaId: "vector.kvwrite.v1",
+        sourceIds: ["kv_write"],
+        assumptions: ["KV 写入按实际分片长度；共享前缀按物理块引用计数在聚合层处理"],
+      }),
+    );
+
+    if (dcp > 1) {
+      const bytes = tokens * localQ * dv * acts;
+      const op = commCost(ctx, {
+        id: nextId(layerIndex, "dcp_merge"),
+        algorithm: "allreduce",
+        members: dcpGroup.members,
+        bytes,
+        kind: "dcp_merge",
+        sourceIds: ["attention"],
+      });
+      add(op);
+    }
+    if (phase === "P" && pcp > 1) {
+      const pcpDim =
+        model.attention === "MLA" && model.mla
+          ? model.mla.kvLoraRank + model.mla.ropeDim
+          : localKv * (dq + dv);
+      const bytes = storageBytes(
+        (opBatch * localQueries * pcpDim) / Math.max(1, dcp),
+        placement.precision.kv.storage,
+      );
+      add(
+        commCost(ctx, {
+          id: nextId(layerIndex, "pcp_exchange"),
+          algorithm: "allgather",
+          members: pcpGroup.members,
+          bytes,
+          kind: "pcp_exchange",
+          sourceIds: ["attention"],
+        }),
+      );
+    }
+
+    add(
+      gemmCost(ctx, {
+        id: nextId(layerIndex, "o_proj"),
+        M: tokens,
+        N: model.hidden,
+        K: localQ * dq,
+        kind: "o_proj",
+        sourceIds: ["o_proj"],
+      }),
+    );
+    add(
+      commCost(ctx, {
+        id: nextId(layerIndex, "tp_allreduce_1"),
+        algorithm: "allreduce",
+        members: tpGroup.members,
+        bytes: tokens * model.hidden * acts,
+        kind: "tp_allreduce_1",
+        sourceIds: ["o_proj"],
+      }),
+    );
+    add(
+      vectorCost(ctx, {
+        id: nextId(layerIndex, "residual_1"),
+        elements: tokens * model.hidden,
+        instructions: 1,
+        readBytes: 2 * tokens * model.hidden * acts,
+        writeBytes: tokens * model.hidden * acts,
+        kind: "residual",
+        formulaId: "vector.residual.v1",
+        sourceIds: ["residual_1"],
+      }),
+    );
+    add(
+      vectorCost(ctx, {
+        id: nextId(layerIndex, "norm2"),
+        elements: tokens * model.hidden,
+        instructions: 4,
+        readBytes: tokens * model.hidden * acts,
+        writeBytes: tokens * model.hidden * acts,
+        kind: "norm",
+        formulaId: "vector.rmsnorm.v1",
+        sourceIds: ["norm2"],
+      }),
+    );
+
+    if (layerKind === "moe" && model.ffn === "moe") {
+      add(
+        gemmCost(ctx, {
+          id: nextId(layerIndex, "router"),
+          M: tokens,
+          N: model.experts,
+          K: model.hidden,
+          kind: "router",
+          sourceIds: ["router"],
+        }),
+      );
+      add(
+        vectorCost(ctx, {
+          id: nextId(layerIndex, "topk"),
+          elements: tokens * model.experts,
+          instructions: Math.ceil(Math.log2(Math.max(2, model.experts))) + 2,
+          readBytes: tokens * model.experts * acts,
+          writeBytes: tokens * Math.min(model.topK, model.experts) * 8,
+          kind: "topk",
+          formulaId: "vector.topk.v1",
+          sourceIds: ["topk"],
+        }),
+      );
+      const dispatchBytes = tokens * model.hidden * acts;
+      add(
+        commCost(ctx, {
+          id: nextId(layerIndex, "dispatch"),
+          algorithm: "alltoall",
+          members: epGroup.members,
+          bytes: dispatchBytes,
+          remoteBytes: dispatchBytes * ((p.ep - 1) / Math.max(1, p.ep)),
+          kind: "moe_dispatch",
+          sourceIds: ["dispatch"],
+        }),
+      );
+      const perExpert = Math.max(1, Math.ceil((tokens * model.topK) / model.experts));
+      const localExperts = Math.max(1, placement.maxLocalExperts);
+      add(
+        gemmCost(ctx, {
+          id: nextId(layerIndex, "grouped_gate_up"),
+          M: perExpert,
+          N: 2 * model.moeIntermediate,
+          K: model.hidden,
+          G: localExperts,
+          kind: "grouped_gate_up",
+          sourceIds: ["gate", "up"],
+          assumptions: ["Grouped GEMM 按本地非空专家累计；权重只对活跃组读取"],
+        }),
+      );
+      const expertElements = perExpert * localExperts * model.moeIntermediate;
+      add(
+        vectorCost(ctx, {
+          id: nextId(layerIndex, "grouped_swiglu"),
+          elements: expertElements,
+          instructions: 5,
+          readBytes: 2 * expertElements * acts,
+          writeBytes: expertElements * acts,
+          kind: "swiglu",
+          formulaId: "vector.swiglu.v1",
+          sourceIds: ["swiglu"],
+        }),
+      );
+      add(
+        gemmCost(ctx, {
+          id: nextId(layerIndex, "grouped_down"),
+          M: perExpert,
+          N: model.hidden,
+          K: model.moeIntermediate,
+          G: localExperts,
+          kind: "grouped_down",
+          sourceIds: ["down"],
+        }),
+      );
+      add(
+        commCost(ctx, {
+          id: nextId(layerIndex, "combine"),
+          algorithm: "alltoall",
+          members: epGroup.members,
+          bytes: dispatchBytes,
+          remoteBytes: dispatchBytes * ((p.ep - 1) / Math.max(1, p.ep)),
+          kind: "moe_combine",
+          sourceIds: ["combine"],
+        }),
+      );
+      if (model.sharedExperts > 0) {
+        const sharedWidth = sharedI * model.sharedExperts;
+        add(
+          gemmCost(ctx, {
+            id: nextId(layerIndex, "shared_gate_up"),
+            M: tokens,
+            N: 2 * sharedWidth,
+            K: model.hidden,
+            kind: "shared_gate_up",
+            sourceIds: ["shared_gate", "shared_up"],
+          }),
+        );
+        add(
+          vectorCost(ctx, {
+            id: nextId(layerIndex, "shared_swiglu"),
+            elements: tokens * sharedWidth,
+            instructions: 5,
+            readBytes: 2 * tokens * sharedWidth * acts,
+            writeBytes: tokens * sharedWidth * acts,
+            kind: "swiglu",
+            formulaId: "vector.swiglu.v1",
+            sourceIds: ["shared_swiglu"],
+          }),
+        );
+        add(
+          gemmCost(ctx, {
+            id: nextId(layerIndex, "shared_down"),
+            M: tokens,
+            N: model.hidden,
+            K: sharedWidth,
+            kind: "shared_down",
+            sourceIds: ["shared_down"],
+          }),
+        );
+        add(
+          commCost(ctx, {
+            id: nextId(layerIndex, "tp_allreduce_2"),
+            algorithm: "allreduce",
+            members: tpGroup.members,
+            bytes: tokens * model.hidden * acts,
+            kind: "tp_allreduce_2",
+            sourceIds: ["shared_down"],
+          }),
+        );
+      }
+    } else {
+      add(
+        gemmCost(ctx, {
+          id: nextId(layerIndex, "gate_up"),
+          M: tokens,
+          N: 2 * localI,
+          K: model.hidden,
+          kind: "gate_up",
+          sourceIds: ["gate", "up"],
+          assumptions: ["Gate+Up 编译期融合为一次 GEMM"],
+        }),
+      );
+      add(
+        vectorCost(ctx, {
+          id: nextId(layerIndex, "swiglu"),
+          elements: tokens * localI,
+          instructions: 5,
+          readBytes: 2 * tokens * localI * acts,
+          writeBytes: tokens * localI * acts,
+          kind: "swiglu",
+          formulaId: "vector.swiglu.v1",
+          sourceIds: ["swiglu"],
+        }),
+      );
+      add(
+        gemmCost(ctx, {
+          id: nextId(layerIndex, "down"),
+          M: tokens,
+          N: model.hidden,
+          K: localI,
+          kind: "down",
+          sourceIds: ["down"],
+        }),
+      );
+      add(
+        commCost(ctx, {
+          id: nextId(layerIndex, "tp_allreduce_2"),
+          algorithm: "allreduce",
+          members: tpGroup.members,
+          bytes: tokens * model.hidden * acts,
+          kind: "tp_allreduce_2",
+          sourceIds: ["down"],
+        }),
+      );
+    }
+    add(
+      vectorCost(ctx, {
+        id: nextId(layerIndex, "residual_2"),
+        elements: tokens * model.hidden,
+        instructions: 1,
+        readBytes: 2 * tokens * model.hidden * acts,
+        writeBytes: tokens * model.hidden * acts,
+        kind: "residual",
+        formulaId: "vector.residual.v1",
+        sourceIds: ["residual_2"],
+      }),
+    );
+
+    const qkvOp = firstGemmOps[0];
+    if (qkvOp) {
+      const elements = tokens * model.hidden;
+      const savedHbmBytes = 2 * elements * acts;
+      const savedL2Bytes = 2 * elements * acts;
+      const savedHbmS = savedHbmBytes / Math.max(1, placement.device.hbmBw * rates.hbm);
+      const savedL2S = savedL2Bytes / Math.max(1, placement.device.l2Bw * rates.l2);
+      const upper = (norm1.durationS + qkvOp.durationS) * 0.8;
+      const savedS = Math.min(placement.device.launchS + savedHbmS + savedL2S, upper);
+      savings.push({
+        id: `${phase}/S${stage}/L${pad2(layerIndex)}/fuse_norm_qkv`,
+        sourceIds: [norm1.id, qkvOp.id],
+        savedLaunchS: placement.device.launchS,
+        savedHbmBytes,
+        savedL2Bytes,
+        savedS,
+        note: "norm1+qkv 融合：仅省一次启动与 norm 输出/QKV 输入的激活往返；FLOPs 不变",
+      });
+    }
+  }
+
+  if (stage === input.maxStage) {
+    add(
+      vectorCost(makeCtx(-2), {
+        id: nextId(-2, "final_norm"),
+        elements: tokens * model.hidden,
+        instructions: 4,
+        readBytes: tokens * model.hidden * acts,
+        writeBytes: tokens * model.hidden * acts,
+        kind: "norm",
+        formulaId: "vector.rmsnorm.v1",
+        sourceIds: ["final_norm"],
+      }),
+    );
+    add(
+      gemmCost(makeCtx(-2), {
+        id: nextId(-2, "lm_head"),
+        M: tokens,
+        N: localVocab,
+        K: model.hidden,
+        kind: "lm_head",
+        sourceIds: ["lm_head"],
+        assumptions: [model.tieEmbedding ? "输入输出权重共享，容量只计一次" : "LM Head 独立权重"],
+      }),
+    );
+    add(
+      vectorCost(makeCtx(-2), {
+        id: nextId(-2, "sampler"),
+        elements: opBatch * model.vocab,
+        instructions: 5,
+        readBytes: opBatch * model.vocab * acts,
+        writeBytes: opBatch * 8,
+        kind: "sampler",
+        formulaId: "vector.sampler.v1",
+        sourceIds: ["sampler"],
+      }),
+    );
+  }
+
+  let boundary: OpCost | null = null;
+  if (stage < input.maxStage) {
+    const members = [
+      rankOf(p, { tp: 0, pp: stage, dp: 0, cp: 0 }),
+      rankOf(p, { tp: 0, pp: stage + 1, dp: 0, cp: 0 }),
+    ];
+    boundary = commCost(makeCtx(-1), {
+      id: `${phase}/S${stage}/pp_sendrecv/0/r0`,
+      algorithm: "sendrecv",
+      members,
+      bytes: tokens * model.hidden * acts,
+      kind: "pp_sendrecv",
+      sourceIds: ["pp_boundary"],
+    });
+    maxWire = Math.max(maxWire, boundary.wireBytes);
+  }
+
+  const savingsTotal = savings.reduce((sum, item) => sum + item.savedS, 0);
+  const stageS =
+    ops.reduce((sum, op) => sum + op.durationS, 0) +
+    (boundary?.durationS ?? 0) -
+    savingsTotal;
+  return { ops, savings, boundary, maxWire, stageS: Math.max(0, stageS) };
+}

@@ -1,0 +1,354 @@
+<script setup lang="ts">
+import { computed, ref, watch } from "vue";
+import { useScenarioStore } from "../stores/scenario";
+import { useRunStore } from "../stores/run";
+import { useUiStore } from "../stores/ui";
+import { getModel } from "../catalog";
+import { eplbScan, type EplbRow } from "../search/eplb";
+import ChartFrame from "../components/ChartFrame.vue";
+import SvgPlot, { type PlotSeries } from "../components/SvgPlot.vue";
+import CostTable, { type Column } from "../components/CostTable.vue";
+import { fmtBytes, fmtPct, fmtTps } from "../ui/format";
+import type { SensitivityRow } from "../search/sensitivity";
+
+const scenario = useScenarioStore();
+const run = useRunStore();
+const ui = useUiStore();
+
+const tab = ref<"hardware" | "sequence" | "ep" | "batch" | "precision" | "eplb">("hardware");
+const deviceId = ref(run.selectedCandidate?.deviceId ?? scenario.snapshot.devices[0] ?? "");
+const capacityFactor = ref(1.25);
+const skew = ref(0.6);
+
+watch(
+  () => run.selectedCandidate?.deviceId,
+  (value) => {
+    if (value && !deviceId.value) deviceId.value = value;
+  },
+);
+
+const rows = computed(() => run.sensitivityRows);
+const model = computed(() => getModel(scenario.snapshot.modelId));
+
+const xLabel = computed(() => {
+  if (tab.value === "sequence") return "prompt tokens";
+  if (tab.value === "ep") return "EP";
+  if (tab.value === "batch") return "Batch";
+  if (tab.value === "precision") return "精度方案";
+  return "倍率";
+});
+const xSubtitle = computed(() => {
+  if (tab.value === "sequence") return "x=prompt tokens（对数）";
+  if (tab.value === "ep") return "x=EP";
+  if (tab.value === "batch") return "x=Batch";
+  if (tab.value === "precision") return "x=精度方案";
+  return "x=倍率";
+});
+
+const hardwareRows = computed(() =>
+  rows.value.filter((row) => row.metric !== "sequence" && row.metric !== "ep" && row.metric !== "batch" && row.metric !== "precision"),
+);
+const metricColors: Record<string, string> = {
+  compute: "#365ee9",
+  vector: "#38a8d8",
+  hbm: "#06a390",
+  l2: "#7bbf5a",
+  capacity: "#965ed9",
+  comm: "#f0a044",
+};
+
+const ttftSeries = computed<PlotSeries[]>(() => {
+  if (tab.value === "sequence") {
+    const points = rows.value
+      .filter((row) => row.metric === "sequence" && row.candidate.ttftS !== null)
+      .sort((a, b) => a.x - b.x)
+      .map((row) => ({
+        x: row.x,
+        y: (row.candidate.ttftS ?? 0) * 1000,
+        label: `prompt ${row.x}\nTTFT ${((row.candidate.ttftS ?? 0) * 1000).toFixed(1)} ms`,
+      }));
+    return [{ id: "seq-ttft", label: "TTFT p99", color: "#365ee9", kind: "line", points }];
+  }
+  if (tab.value === "ep" || tab.value === "batch" || tab.value === "precision") {
+    const metric = tab.value;
+    const points = rows.value
+      .filter((row) => row.metric === metric && row.candidate.ttftS !== null)
+      .sort((a, b) => a.x - b.x)
+      .map((row) => ({
+        x: row.x,
+        y: (row.candidate.ttftS ?? 0) * 1000,
+        label: `${row.label}
+TTFT ${((row.candidate.ttftS ?? 0) * 1000).toFixed(1)} ms`,
+      }));
+    return [{ id: `${metric}-ttft`, label: "TTFT p99", color: "#365ee9", kind: "line", points }];
+  }
+  const metrics = ["compute", "vector", "hbm", "l2", "capacity", "comm"];
+  return metrics.map((metric) => ({
+    id: metric,
+    label: metric,
+    color: metricColors[metric] ?? "#365ee9",
+    kind: "line" as const,
+    points: hardwareRows.value
+      .filter((row) => row.metric === metric && row.candidate.ttftS !== null)
+      .sort((a, b) => a.x - b.x)
+      .map((row) => ({
+        x: row.x,
+        y: (row.candidate.ttftS ?? 0) * 1000,
+        label: `${metric} × ${row.x}
+TTFT ${((row.candidate.ttftS ?? 0) * 1000).toFixed(1)} ms
+${row.candidate.status}`,
+      })),
+  }));
+});
+
+const throughputSeries = computed<PlotSeries[]>(() => {
+  if (tab.value === "sequence") {
+    const points = rows.value
+      .filter((row) => row.metric === "sequence" && row.candidate.outputTps !== null)
+      .sort((a, b) => a.x - b.x)
+      .map((row) => ({
+        x: row.x,
+        y: (row.candidate.outputTps ?? 0) / Math.max(1, row.candidate.cards),
+        label: `prompt ${row.x}\n${((row.candidate.outputTps ?? 0) / Math.max(1, row.candidate.cards)).toFixed(1)} tok/s/卡`,
+      }));
+    return [{ id: "seq-out", label: "output/卡", color: "#06a390", kind: "line", points }];
+  }
+  if (tab.value === "ep" || tab.value === "batch" || tab.value === "precision") {
+    const metric = tab.value;
+    const points = rows.value
+      .filter((row) => row.metric === metric && row.candidate.outputTps !== null)
+      .sort((a, b) => a.x - b.x)
+      .map((row) => ({
+        x: row.x,
+        y: (row.candidate.outputTps ?? 0) / Math.max(1, row.candidate.cards),
+        label: `${row.label}
+${((row.candidate.outputTps ?? 0) / Math.max(1, row.candidate.cards)).toFixed(1)} tok/s/卡`,
+      }));
+    return [{ id: `${metric}-out`, label: "output/卡", color: "#06a390", kind: "line", points }];
+  }
+  const metrics = ["compute", "vector", "hbm", "l2", "capacity", "comm"];
+  return metrics.map((metric) => ({
+    id: `${metric}-out`,
+    label: metric,
+    color: metricColors[metric] ?? "#365ee9",
+    kind: "line" as const,
+    points: hardwareRows.value
+      .filter((row) => row.metric === metric && row.candidate.outputTps !== null)
+      .sort((a, b) => a.x - b.x)
+      .map((row) => ({
+        x: row.x,
+        y: (row.candidate.outputTps ?? 0) / Math.max(1, row.candidate.cards),
+        label: `${metric} × ${row.x}
+${((row.candidate.outputTps ?? 0) / Math.max(1, row.candidate.cards)).toFixed(1)} tok/s/卡
+${row.candidate.status}`,
+      })),
+  }));
+});
+
+const sensitivityTableRows = computed(() =>
+  rows.value.map((row: SensitivityRow) => ({
+    __id: row.id,
+    metric: row.metric,
+    label: row.label,
+    status: row.candidate.status,
+    ttft: row.candidate.ttftS,
+    output: row.candidate.outputTps === null ? null : row.candidate.outputTps / Math.max(1, row.candidate.cards),
+    peak: row.candidate.peakBytes,
+    cards: row.candidate.cards,
+  })),
+);
+
+const sensitivityColumns: Column[] = [
+  { key: "metric", label: "扫描" },
+  { key: "label", label: "档位" },
+  { key: "status", label: "状态" },
+  { key: "ttft", label: "TTFT", align: "right", format: (row) => (row.ttft === null ? "—" : `${((row.ttft as number) * 1000).toFixed(1)} ms`) },
+  { key: "output", label: "输出/卡", align: "right", format: (row) => fmtTps(row.output as number | null) },
+  { key: "peak", label: "显存", align: "right", format: (row) => fmtBytes(row.peak as number | null) },
+  { key: "cards", label: "卡", align: "right" },
+];
+
+const expertWeightBytes = computed(() => {
+  if (!model.value) return 0;
+  return 3 * model.value.hidden * model.value.moeIntermediate * 2;
+});
+
+const eplbRows = computed<EplbRow[]>(() => {
+  if (!model.value || model.value.ffn !== "moe") return [];
+  const tokens = scenario.snapshot.workload.prompt * scenario.snapshot.workload.batchPerReplica;
+  return eplbScan({
+    tokens,
+    experts: model.value.experts,
+    topK: model.value.topK,
+    capacityFactors: [...new Set([0.75, 1, 1.25, 1.5, 2, capacityFactor.value])].sort((a, b) => a - b),
+    skews: [...new Set([0, 0.3, 0.6, 0.9, skew.value])].sort((a, b) => a - b),
+    expertWeightBytes: expertWeightBytes.value,
+  });
+});
+
+const eplbTableRows = computed(() =>
+  eplbRows.value.map((row, index) => ({
+    __index: index,
+    skew: row.skew,
+    capacityFactor: row.capacityFactor,
+    capacity: row.capacity,
+    drop: row.dropRatio,
+    imbalance: row.imbalance,
+    maxLoad: row.maxLoad,
+    meanLoad: row.meanLoad,
+    extra: row.extraReplicaBytes,
+  })),
+);
+
+const eplbColumns: Column[] = [
+  { key: "skew", label: "偏斜", align: "right" },
+  { key: "capacityFactor", label: "容量因子", align: "right" },
+  { key: "capacity", label: "容量/专家", align: "right" },
+  { key: "drop", label: "丢弃率", align: "right", format: (row) => fmtPct(row.drop as number) },
+  { key: "imbalance", label: "不均衡", align: "right", format: (row) => fmtNumber(row.imbalance as number, 2) },
+  { key: "maxLoad", label: "最热", align: "right", format: (row) => fmtNumber(row.maxLoad as number, 1) },
+  { key: "meanLoad", label: "均值", align: "right", format: (row) => fmtNumber(row.meanLoad as number, 1) },
+  { key: "extra", label: "额外副本", align: "right", format: (row) => fmtBytes(row.extra as number) },
+];
+
+function fmtNumber(value: number, digits = 1): string {
+  return Number.isFinite(value) ? value.toFixed(digits) : "—";
+}
+
+function runHardware(): void {
+  run.startSensitivity(scenario.snapshot, { kind: "hardware", deviceId: deviceId.value });
+}
+
+function runSequence(): void {
+  run.startSensitivity(scenario.snapshot, { kind: "sequence", deviceId: deviceId.value });
+}
+
+function runEp(): void {
+  run.startSensitivity(scenario.snapshot, { kind: "ep", deviceId: deviceId.value });
+}
+
+function runBatch(): void {
+  run.startSensitivity(scenario.snapshot, { kind: "batch", deviceId: deviceId.value });
+}
+
+function runPrecision(): void {
+  run.startSensitivity(scenario.snapshot, { kind: "precision", deviceId: deviceId.value });
+}
+
+function precisionFormat(value: number): string {
+  const row = rows.value.find((item) => item.metric === "precision" && item.x === value);
+  return row?.label ?? String(value);
+}
+
+function runTab(): void {
+  if (tab.value === "hardware") runHardware();
+  else if (tab.value === "sequence") runSequence();
+  else if (tab.value === "ep") runEp();
+  else if (tab.value === "batch") runBatch();
+  else if (tab.value === "precision") runPrecision();
+  else ui.toast("EPLB 为静态负载表，不进入引擎搜索");
+}
+
+</script>
+
+<template>
+  <div>
+    <div class="page-head">
+      <div>
+        <h1>敏感性扫描</h1>
+        <div class="sub">
+          基线 {{ run.selectedCandidate ? run.selectedCandidate.id : "未选择" }} · 每条曲线独立任务 · 结果保留部分完成
+        </div>
+      </div>
+      <div class="page-actions">
+        <select v-model="deviceId" aria-label="设备">
+          <option v-for="device in scenario.devices" :key="device.id" :value="device.id">{{ device.name }}</option>
+        </select>
+        <button class="primary" :disabled="run.status === 'running' || run.status === 'partial'" @click="runTab">运行当前页签</button>
+        <button :disabled="run.status !== 'running' && run.status !== 'partial'" @click="run.cancel()">取消</button>
+      </div>
+    </div>
+
+    <div class="tabs" style="margin-bottom: 16px">
+      <button :class="{ on: tab === 'hardware' }" @click="tab = 'hardware'">硬件规格</button>
+      <button :class="{ on: tab === 'sequence' }" @click="tab = 'sequence'">序列长度</button>
+      <button :class="{ on: tab === 'ep' }" @click="tab = 'ep'">EP 规模</button>
+      <button :class="{ on: tab === 'batch' }" @click="tab = 'batch'">Batch</button>
+      <button :class="{ on: tab === 'precision' }" @click="tab = 'precision'">精度</button>
+      <button :class="{ on: tab === 'eplb' }" @click="tab = 'eplb'">EPLB</button>
+    </div>
+
+    <div v-if="tab === 'ep'" class="notice" style="margin-bottom: 16px">
+      EP 必须整除 TP×DP = {{ scenario.snapshot.parallel.tp * scenario.snapshot.parallel.dp }}；非法项保留在拒绝表中，不会进入前沿。
+    </div>
+    <div v-if="run.status === 'running' || run.status === 'partial'" class="notice" style="margin-bottom: 16px">
+      扫描中：已收到 {{ rows.length }} 个点；取消后保留已完成点。
+    </div>
+    <div v-if="run.error" class="notice warn" style="margin-bottom: 16px">{{ run.error.code }} · {{ run.error.message }}</div>
+
+    <template v-if="tab !== 'eplb'">
+      <div class="grid charts">
+        <ChartFrame title="TTFT 随扫描变化" :subtitle="xSubtitle" filename="sensitivity-ttft">
+          <SvgPlot
+            v-if="ttftSeries.some((series) => series.points.length)"
+            :series="ttftSeries"
+            :x-label="xLabel"
+            y-label="TTFT p99 (ms)"
+            :x-log="tab === 'sequence'"
+            :x-format="tab === 'precision' ? precisionFormat : undefined"
+          />
+          <div v-else class="chart-empty">运行当前页签后显示</div>
+        </ChartFrame>
+        <ChartFrame title="每卡输出随扫描变化" :subtitle="xSubtitle" filename="sensitivity-output">
+          <SvgPlot
+            v-if="throughputSeries.some((series) => series.points.length)"
+            :series="throughputSeries"
+            :x-label="xLabel"
+            y-label="output tok/s/卡"
+            :x-log="tab === 'sequence'"
+            :x-format="tab === 'precision' ? precisionFormat : undefined"
+          />
+          <div v-else class="chart-empty">运行当前页签后显示</div>
+        </ChartFrame>
+      </div>
+
+      <CostTable
+        title="扫描点"
+        :columns="sensitivityColumns"
+        :rows="sensitivityTableRows"
+        row-key="__id"
+        filename="sensitivity"
+      />
+    </template>
+
+    <template v-else>
+      <div class="card" style="margin-bottom: 16px">
+        <div class="form-grid">
+          <label class="field">
+            基础容量因子
+            <input v-model.number="capacityFactor" type="number" min="0.1" step="0.05" />
+          </label>
+          <label class="field">
+            基础偏斜
+            <input v-model.number="skew" type="range" min="0" max="0.95" step="0.05" />
+          </label>
+          <div class="field full">
+            <small>
+              EPLB 表按 {{ model?.experts ?? "—" }} 专家、top-{{ model?.topK ?? "—" }}、{{ expertWeightBytes ? fmtBytes(expertWeightBytes) : "—" }}/专家权重估算。
+              只报告负载与性能影响，不推断精度损失。
+            </small>
+          </div>
+        </div>
+      </div>
+      <CostTable
+        title="EPLB 负载与丢弃"
+        :columns="eplbColumns"
+        :rows="eplbTableRows"
+        filename="eplb"
+      />
+      <div class="notice" style="margin-top: 16px">
+        上图仅覆盖容量因子与偏斜；热专家副本分配、重排通信与最慢 rank 需在算子/调度层接入。当前不把 EPLB 结果伪装成引擎搜索结论。
+      </div>
+    </template>
+  </div>
+</template>
