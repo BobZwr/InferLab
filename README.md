@@ -1,105 +1,282 @@
-# LLM Inference Estimator
+# LLM Inference Estimator · InferLab
 
-一个可复算、离线运行的大模型推理部署估算器。实现依据同目录下的设计说明书 v1.1 与开发手册 v1.0；契约对齐结论见 [docs/CONTRACT.md](docs/CONTRACT.md)。
+一个可复算、离线运行的大模型推理部署估算器。它不只给一个 QPS 数字，而是把结果拆到 **candidate → rank → layer → op → formula**，并严格隔离理论值、预期值和实测值。
 
-## 快速开始
+![总览](docs/assets/overview.png)
 
-```bash
-cd app
-npm install
-npm run dev          # http://127.0.0.1:5173
-npm run typecheck    # vue-tsc -b
-npm test             # vitest：单元 + 集成 + 参考夹具
-npm run build:offline
-npm run test:e2e     # 构建后从 file:// 打开 dist/index.html 做冒烟
-```
-
-`npm run build:offline` 产出 `app/dist/index.html` 单文件（Worker 以 inline 方式打包）；断网双击可运行，Worker 不可用时自动回退主线程。
-
-## 已实现
-
-- **契约层**：唯一 `Scene` Zod schema、迁移函数、错误码与定位路径、规范化 JSON + SHA-256、稳定 candidateId。
-- **资产层**：UI 只展示 13 个真实模型配置（含 DeepSeek-V4.1-Flash）与 10 个真实设备（NVIDIA H100/H200/B200/A100/L40S/4090/H20；昇腾 910B/910C/950DT）、6 个真实推导拓扑、5 个效率档；用户可导入 HuggingFace 风格 `config.json` 与离线校准效率档。7 个 toy 模型/8 个合成设备/6 个合成拓扑仅保留为内部测试夹具，不在选择器中出现。真实资产状态为 `partial`：config/公开规格已核对，权重、框架支持与实测未核验。
-- **预置**：顶部“更多”或资产管理页可一键切换 DeepSeek-V4.1-Flash 的 `原生 BF16` 与 `W8A8`（TP8/DP4/EP32，32 卡容量基线）。V4.1 的压缩注意力、DSA indexer、Engram、hc_mult、视觉塔未实现，按 MLA-like 代理。
-- **可调因素**：所有图表页共享“图表数据源”栏，可切换模型、硬件多选、拓扑、精度，并重算前沿/PD/回放；总览可配置 TP/PP/DP/PCP/DCP/EP/Batch 网格与状态/排序；敏感性与 PD 页分别支持硬件、序列、EP、Batch、精度、EPLB、预算步长、首 token、到达率等扫描。
-- **引擎**：IR 层序、placement（TP/PP/DP/PCP/DCP/EP）、分片、GEMM/Attention/GQA/MQA/MLA/Vector/Comm/MoE、融合节省、KV 与会话生命周期峰值、OOM、Prefix 命中、调度指标与 M/M/1 排队。
-- **搜索**：候选网格、P/D Pareto 前沿、硬件/序列/EP 敏感性、EPLB 负载表、PD 预算与实例布局搜索。
-- **页面**：总览、模型结构、算子分析、并行策略、PD 分离、敏感性、端到端、实测对比、真实数据集、资产管理；ChartFrame 支持 Ctrl+滚轮、框选、右键平移、复位、全屏、PNG 2×；CostTable 支持排序、筛选、分页与 XLSX。
-- **实测隔离**：实测只进 compare 模块；67×7 精度矩阵；演示实测显式标记，不改变估算摘要。
-- **回放**：JSON/JSONL/CSV 导入、坏行隔离、合成流量种子、最小堆事件时钟、连续批处理、P/D 分离与 KV 交接、超时/拒绝/未完成统计、最近秩分位数、尾请求。
-- **导出**：报告 JSON、算子/候选/实测 XLSX、图表 PNG；报告默认不附原始请求。
-- **离线**：Hash 路由、相对资源、inline Worker、`file://` E2E 通过。
-
-## 关键验证
-
-| 项 | 结果 |
-|---|---|
-| `node tools/check-reference.mjs` | 12 reference checks passed |
-| `npm test` | 54 tests passed（引擎/参考/回放/解析/矩阵/校准/真实资产/离线契约） |
-| `npm run typecheck` | 通过 |
-| `npm run build:offline` | 通过，单文件 `dist/index.html` |
-| `npm run test:e2e` | 7 项 file:// 冒烟通过（全页导航、搜索因素、图表数据源切换、场景应用、报告/PNG/XLSX 下载、回放、PD、模型/效率/流量/实测导入） |
-| 硬件校准 | 10 台：8 datasheet / 2 estimated / 0 measured；效率档仍为 assumed-v1 |
-
-参考夹具覆盖：GEMM 4,194,304 FLOP / 98,304 B / 42.67 FLOP/B；KV 65,536 B；16 卡拓扑与 DCP=3 拒绝；Prefix 101→96；PP 3+5 ms 四微批 23 ms；PD 容量 16 与 P=680；因果 4 分 2+2=10；TTFT/ITL/TPOT 10/4,6/5；理论不慢于预期；前沿与暴力非支配一致；实测隔离；损坏输入不渲染伪零值。
+> 默认场景：Llama-3.1-8B-Instruct + H100/H200/B200，预期模式，`assumed-v1` 效率档。图中的 TTFT/TPOT/显存均可下钻到算子和公式。
 
 ## 目录
 
-```text
-app/
-  src/
-    schema/        Scene、错误码、SHA-256
-    catalog/       toy 资产、拓扑、效率档、自定义模型
-    core/
-      ir/          编译、shape、pairs、算子生成
-      placement/   rank/组/分片
-      cost/        GEMM、Attention、Vector、Comm
-      schedule/    显存峰值、流水
-      engine.ts    candidate 组装与指标
-    search/        前沿、敏感性、PD、EPLB
-    replay/        解析、事件回放、统计
-    compare/       实测与 67×7 矩阵
-    workers/       Worker 协议、任务执行、退避
-    stores/        scenario / run / ui
-    views/         10 个页面
-    export/        JSON / XLSX / PNG
-  tools/           check-reference.mjs、calibrate.mjs
-  tests/           fixtures、unit、integration、e2e
-docs/CONTRACT.md   契约对齐表
+- [项目定位](#项目定位)
+- [功能概览](#功能概览)
+- [系统架构](#系统架构)
+- [快速开始](#快速开始)
+- [使用流程](#使用流程)
+- [资产与预置](#资产与预置)
+- [硬件数据与校准](#硬件数据与校准)
+- [测试与验收](#测试与验收)
+- [目录结构](#目录结构)
+- [已知限制与路线](#已知限制与路线)
+- [数据来源与许可](#数据来源与许可)
+
+## 项目定位
+
+这个项目面向“给定模型、硬件、并行方式和工作负载，判断能否部署、瓶颈在哪、需要多少卡”的问题。设计基线来自本仓库的：
+
+- [设计说明书 v1.1](LLM-Inference-Estimator-v1.1.html)
+- [开发与联调手册 v1.0](LLM-Inference-Estimator-Development.md)
+- [交互原型 v0.1](Inference-Lab.html)
+- [契约对齐表](docs/CONTRACT.md)
+
+核心原则：
+
+1. **可追溯**：每个候选保存完整 plan，每个算子保存 shape、FLOPs、HBM/L2 流量、启动开销、公式 ID 和假设。
+2. **不猜**：缺设备规格返回 `UNKNOWN`，非法并行返回稳定错误码和字段路径，OOM/连接器不可用不会进入正常前沿。
+3. **三线隔离**：理论值只保留物理上界；预期值读取效率档；实测值只进对比模块，不反向修改预测。
+4. **可复现**：规范化 JSON + SHA-256、稳定 candidateId、固定排序与随机种子，报告足以在另一台离线机器复算。
+5. **离线优先**：Hash 路由、相对资源、inline Worker，断网双击 `index.html` 可运行。
+
+## 功能概览
+
+| 页面 | 主要能力 |
+|---|---|
+| 总览与帕累托 | 阶段 KPI、瓶颈构成、卡级拓扑、Prefill/Decode 双前沿、候选表、拒绝原因、状态/排序过滤 |
+| 模型结构 | 真实层号与 PP stage、Input/Block/Output、Norm/QKV/Attention/MoE 节点、融合机会、点击跳算子账 |
+| 算子分析 | P/D 切换、shape、循环、执行单元、FLOPs、HBM/L2、强度、算力/带宽利用率、代入式、Batch-ITL 曲线 |
+| 并行策略 | TP/PP/DP/PCP/DCP/EP 着色、域边框、通信组、Q 头/专家放置、PP stage 与显存 |
+| PD 分离 | 预算、P/D 设备、预算步长、首 token、到达率、KV 链路、容量曲线、配比明细、最多 5 组方案 |
+| 敏感性 | 硬件 compute/vector/HBM/L2/容量/通信倍率、序列长度、EP、Batch、精度、EPLB |
+| 端到端 SLO | 复用已选配置扫描长度，TTFT/ITL/E2E 曲线、SLO 门限、逐长度表 |
+| 实测对比 | JSON/CSV 实测导入、同形状误差/达成率、67×7 精度矩阵、独立设备选择 |
+| 真实数据集 | JSON/JSONL/CSV 导入、坏行隔离、合成流量种子、事件回放、分位数、尾请求 |
+| 资产管理 | 场景预置、模型 config 导入、效率档导入、报告/场景再导入、硬件来源与校准状态 |
+
+![算子分析](docs/assets/operators.png)
+
+公共组件：
+
+- **图表**：Ctrl+滚轮缩放、左键框选、右键平移、双击复位、全屏、2× PNG（亮/暗背景）。
+- **表格**：排序、筛选、分页与当前筛选/全部 XLSX 导出。
+- **场景抽屉**：模型/精度、并行/负载、运行时/SLO、PD 四个页签，提交前显示字段差异与精度回退。
+
+## 系统架构
+
+```mermaid
+flowchart LR
+  subgraph UI[Vue 3 视图层]
+    V[10 个页面 / ChartFrame / CostTable]
+  end
+  S[ScenarioStore 冻结快照] --> C[候选生成]
+  C --> W[Web Worker]
+  W --> IR[IR 编译]
+  IR --> P[Placement 分片/通信组]
+  P --> O[算子成本]
+  O --> M[显存/调度]
+  M --> R[ResultStore 按 runId 分区]
+  R --> F[前沿 / 敏感性 / PD]
+  R --> D[实测对比 / 报告]
+  CAT[模型/设备/拓扑/效率档] --> IR
+  TRACE[请求导入] --> RP[事件回放]
+  RP --> R
+  V --> S
+  R --> V
 ```
 
-## 边界与未完成项
+关键边界：
 
-- **真实资产只到 config/公开规格层**：12 个真实模型来自 ModelScope 官方或镜像 `config.json`，7 个 NVIDIA 设备来自厂商公开页；L2/units/tile/vector/launch 仍有估算字段，状态统一为 `partial`。没有权重、框架支持矩阵和实测日志，不能把结果当成已校准值。45 模型 / 29 SKU / 11 画像仍是发布目标。
-- **未校准项**：GEMM 的 `dispatch`/`tail` 按 0 计，`Kfill=0`；MLA 为吸收路径简化代理；attention HBM 复用按 64-token block 近似。
-- **回放范围**：按单副本模拟，DP 副本按独立队列线性扩展；P/D 分离页的多实例只影响卡数口径，未并行模拟多实例共享链路。
-- **未实现算子**：DSA/CSA/KDA/GDN、视觉塔、Engram/超连接、投机解码、KV 卸载只登记为代理/未接入，不静默回退。
-- **首 token 口径**：已在 `runtime.firstToken` 显式记录；P-first 与 D-first 的 TTFT/ITL/工作量不同，报告会写入该选择。
-- **数据缺口**：真实 `config.json`、SKU 规格、7 类设备原始日志、11 组流量与业务 SLO 未提供；首轮仍以 toy 夹具证明“输入 → 分片 → 算子 → 关键路径 → 页面”可复算。
+- `core` 只依赖 `schema` 与数学工具，禁止导入 DOM、Pinia、实测、demo 或网络客户端；CI 检查直接和传递依赖。
+- 主线程不跑全量扫描；Worker 按候选分批回传，主线程只接收当前 `runId`、按 `batchId` 去重。
+- 输入变更立即把旧结果标为过期；图例、排序、缩放不触发重算。
+- 缓存键分层：结构图（模型修订 + 编译选项）→ 放置（+拓扑/并行）→ 成本（+shape/精度/效率/缓存/阶段/引擎版本）。
 
-## 校准工具
+## 快速开始
+
+要求 Node.js 22+（建议 24）与 npm。仓库已提交 `package-lock.json`。
 
 ```bash
-node tools/calibrate.mjs --input samples.json --output efficiency.json --version calibrated-v1
+cd app
+npm ci
+npm run dev          # http://127.0.0.1:5173
 ```
 
-输入需要每条样本的 `deviceUs` 与引擎中间量 `computeUs/hbmUs/l2Us/fixedUs`，可带 `"split":"holdout"`。工具只拟合 compute/HBM/L2 效率，输出 train/holdout 的中位 APE、P90 与偏差方向；不会自动导入运行时。导入入口在「资产管理 → 导入离线校准效率档」。
+离线单文件：
 
-## 真实资产来源
+```bash
+npm run build:offline
+# 产物：app/dist/index.html（Worker inline）
+```
 
-模型（config.json，状态 `partial`）：
+双击 `dist/index.html` 即可断网运行；Worker 构造失败时自动回退主线程。
 
-- DeepSeek-V4.1-Flash：`modelscope.cn/models/deepseek-ai/DeepSeek-V4.1-Flash`
-- DeepSeek-V3 / R1：`modelscope.cn/models/deepseek-ai/DeepSeek-V3`、`deepseek-ai/DeepSeek-R1`
-- Kimi-K2-Instruct：`modelscope.cn/models/moonshotai/Kimi-K2-Instruct`
-- Qwen2.5-72B/32B、Qwen3-32B/235B-A22B：`modelscope.cn/models/Qwen/...`
-- GLM-4.5：`modelscope.cn/models/ZhipuAI/GLM-4.5`
-- Llama-3.1-8B/70B、Mistral-7B-v0.3、Mixtral-8x7B：ModelScope 镜像 `LLM-Research/...`、`AI-ModelScope/...`
+### 常用命令
 
-硬件（公开规格；compute/HBM 来自厂商页，L2/units/tile/vector/launch 有估算）：
+| 命令 | 说明 |
+|---|---|
+| `npm run dev` | Vite 开发服务器 |
+| `npm run build` | 普通生产构建 |
+| `npm run build:offline` | 单文件离线构建 |
+| `npm run typecheck` | `vue-tsc -b` 严格类型检查 |
+| `npm test` | Vitest：单元 + 集成 + 参考夹具 |
+| `npm run test:reference` | 独立运行 `tools/check-reference.mjs` |
+| `npm run test:e2e` | 先 build:offline，再用 Playwright 从 `file://` 冒烟 |
+| `npm run calibrate -- --input ...` | 离线效率校准 CLI |
+| `npm run preview` | 预览普通构建 |
 
-- NVIDIA H100 SXM、H200 SXM、B200、A100 SXM、L40S、RTX 4090、H20 官方产品页。
-- 昇腾 910B / 910C：Huawei Atlas 800T A2 / 900 A3 公开口径；昇腾 950DT：Huawei Atlas 650E 页面（8×950DT、768GB、4.0TB/s、3.40 PFLOPS FP16、6.43 PFLOPS FP8、12.48 PFLOPS FP4 整机）。
-- 拓扑：8-GPU HGX H100/B200 NVLink 域 + 400Gb/s IB 的 1024 卡推导集群；inter/intra 启动为估算。
+## 使用流程
 
-真实资产统一标记 `partial`：config/公开规格已核对，但权重、框架支持矩阵和实测日志未核验，不能当作已校准值。默认场景为 Llama-3.1-8B-Instruct + H100/H200/B200。
+1. **选数据源**：顶部“图表数据源”选择模型、硬件（可多选）、拓扑和精度；点“应用并重算”。
+2. **选候选**：总览前沿或候选表点击一个点，KPI、拓扑、算子账同步到同一 `candidateId`。
+3. **下钻**：模型结构 → 算子分析 → 公式/假设；并行策略看 rank 与通信组。
+4. **调布局**：场景配置里改 TP/PP/DP/PCP/DCP/EP、Batch、长度、首 token、SLO、PD 预算/链路。
+5. **做决策**：看 Pareto 前沿、PD 配比和 SLO；保存最多 5 组方案做同屏对比。
+6. **用实测/回放验证**：实测只进对比页；真实请求导入后回放，查看 TTFT/ITL/E2E 分位数与尾请求。
+7. **导出**：报告 JSON（完整快照与算子账）、候选/算子/实测 XLSX、图表 PNG。
+
+“图表数据源”当前是**共享**选择：所有图表跟随同一份快照。若需要两个图各自选不同模型同屏对比，需要多模型并行扫描，尚在路线图中。
+
+## 资产与预置
+
+### 可见资产
+
+| 类别 | 数量 | 内容 |
+|---|---|---|
+| 模型 | 13 | DeepSeek-V4.1-Flash、DeepSeek-V3/R1、Kimi-K2、Qwen2.5-72B/32B、Qwen3-32B/235B-A22B、GLM-4.5、Llama-3.1-8B/70B、Mistral-7B、Mixtral-8x7B |
+| 硬件 | 10 | NVIDIA H100/H200/B200/A100/L40S/RTX 4090/H20；昇腾 910B/910C/950DT |
+| 拓扑 | 6 | HGX H100/B200 8 卡域、1024 卡集群；Atlas 800T A2 / 900 A3 / 650E |
+| 效率档 | 5 | `theory-v1`、`assumed-v1`、`conservative-v1`、`balanced-v1`、`aggressive-v1` |
+
+7 个 toy 模型、8 个合成设备、6 个合成拓扑**仅作为内部测试夹具**，不出现在选择器或资产页。
+
+### DeepSeek-V4.1-Flash 预置
+
+| 预置 | 精度 | 布局 |
+|---|---|---|
+| 原生 BF16 | `w/a/q/kv/linear = BF16` | TP8 / PP1 / DP4 / EP32，32 卡 |
+| W8A8 | `w/a = INT8`，Q/KV 仍 BF16 | 同上 |
+
+入口：顶部“更多”、资产管理页“预置场景”、场景配置 → 模型与精度。
+
+V4.1-Flash 的 `compress_ratios`、DSA indexer、Engram、`hc_mult`、视觉塔尚未实现，当前按 **MLA-like + window=128** 代理；结果标记 `partial`，不是精确性能承诺。
+
+## 硬件数据与校准
+
+逐字段来源、折算方式和缺口见 [docs/HARDWARE.md](docs/HARDWARE.md)。
+
+- **10 台设备**：8 台 `datasheet`（官方规格/折算）、2 台 `estimated`（910B/910C 具体 SKU 未锁定）、0 台 `measured`。
+- **效率档**：所有设备当前使用 `assumed-v1`（compute 0.7 / HBM 0.7 / L2 0.8 / network 0.85），`efficiencyStatus = assumed`。
+- **口径统一**：显存按 GB（10^9 B）；互联带宽存单向值；官方稀疏峰值除以 2 得 dense；H100/H200/B200/A100/L40S/4090/H20/950DT 的主要值有公开页依据。
+- **未校准项**：L2 带宽、tile、vector 峰值、SM/AI Core 数、launch 开销大多是估算。
+
+真正的 kernel 级校准需要目标设备上的逐算子日志：
+
+```json
+{
+  "deviceId": "nvidia-h100-sxm-80gb",
+  "samples": [
+    {
+      "id": "gemm-4096",
+      "shape": "M=4096 N=4096 K=4096",
+      "deviceUs": 123.4,
+      "computeUs": 100.0,
+      "hbmUs": 80.0,
+      "l2Us": 40.0,
+      "fixedUs": 1.5,
+      "split": "train"
+    }
+  ]
+}
+```
+
+```bash
+cd app
+node tools/calibrate.mjs --input samples.json --output efficiency.json --version calibrated-h100-v1
+```
+
+工具网格搜索 compute/HBM/L2 效率，输出 train/holdout 中位 APE、P90 和偏差方向；导入入口在“资产管理 → 导入离线校准效率档”。没有真实 `deviceUs` 时不会把设备标成 `measured`。
+
+## 测试与验收
+
+| 项 | 结果 |
+|---|---|
+| `npm test` | 54 tests passed（10 个测试文件） |
+| `npm run test:e2e` | 7 项 `file://` 冒烟通过 |
+| `npm run test:reference` | 12 reference checks passed |
+| `npm run typecheck` | 通过 |
+| `npm run build:offline` | 通过，单文件约 1.6 MB |
+| 硬件数据 | 10 台：8 datasheet / 2 estimated / 0 measured |
+
+参考夹具覆盖：
+
+- GEMM：4,194,304 FLOP、98,304 B、42.67 FLOP/B
+- KV：65,536 B
+- 16 卡拓扑、DCP=3 拒绝
+- Prefix 101 → 96
+- PP 3+5 ms、4 微批 → 23 ms
+- PD 容量 16、P=680
+- 因果 4 分 2+2 → 10 对
+- TTFT/ITL/TPOT 10/4,6/5
+- 理论 ≤ 预期
+- 前沿与暴力非支配一致
+- 实测隔离、损坏输入不渲染伪零值
+
+E2E 覆盖：全页导航、搜索因素、图表数据源切换、场景应用、报告/PNG/XLSX 下载、回放、PD、模型/效率/流量/实测导入。
+
+## 目录结构
+
+```text
+.
+├─ app/
+│  ├─ src/
+│  │  ├─ schema/        Scene、错误码、SHA-256、迁移
+│  │  ├─ catalog/       真实模型/设备/拓扑/效率档、预置、自定义资产
+│  │  ├─ core/
+│  │  │  ├─ ir/         编译、shape、注意力对数、算子生成
+│  │  │  ├─ placement/  rank、通信组、分片
+│  │  │  ├─ cost/       GEMM、Attention、Vector、Comm
+│  │  │  ├─ schedule/   显存生命周期、流水
+│  │  │  └─ engine.ts   candidate 组装、指标、SLO
+│  │  ├─ search/        前沿、敏感性、PD、EPLB
+│  │  ├─ replay/        解析、事件时钟、统计
+│  │  ├─ compare/       实测误差、67×7 矩阵
+│  │  ├─ workers/       Worker 协议、任务执行、退避
+│  │  ├─ stores/        scenario / run / ui
+│  │  ├─ components/    ChartFrame、CostTable、ScenarioDrawer、WorkspaceBar
+│  │  ├─ views/         10 个页面
+│  │  └─ export/        JSON / XLSX / PNG
+│  ├─ tools/            check-reference.mjs、calibrate.mjs
+│  └─ tests/            fixtures、unit、integration、e2e
+├─ docs/
+│  ├─ CONTRACT.md       设计稿/开发手册的契约对齐
+│  ├─ HARDWARE.md       硬件来源、折算与校准状态
+│  └─ assets/           README 截图
+├─ LLM-Inference-Estimator-v1.1.html
+├─ LLM-Inference-Estimator-Development.md
+└─ Inference-Lab.html
+```
+
+## 已知限制与路线
+
+- **效率未实测**：没有目标硬件的 per-op 日志；`assumed-v1` 只是假设档，不是校准值。
+- **V4.1 高级路径代理**：压缩注意力、DSA/CSA、Engram、hc_mult、视觉塔未接入；长上下文成本会偏离。
+- **未实现算子**：KDA/GDN、投机解码、KV 卸载只登记为代理/未接入，不静默回退。
+- **回放范围**：按单副本模拟，DP 副本按独立队列线性扩展；PD 多实例只进卡数口径，未并行模拟共享链路。
+- **首 token 口径**：`runtime.firstToken` 显式记录；P-first 与 D-first 的 TTFT/ITL/工作量不同。
+- **共享数据源**：图表当前跟随同一份场景；“两个图各选不同模型”需要多模型并行扫描。
+- **资产目标**：45 模型 / 29 SKU / 11 组流量仍是发布目标，当前是 13 / 10 / 0 组真实流量。
+
+路线优先级：
+
+1. 多模型并行扫描与同屏对比。
+2. 目标设备 per-op 校准数据接入，升级到 `measured`。
+3. V4.1 压缩注意力/DSA/Engram 的真实成本函数。
+4. 稀疏/线性算子与投机解码、KV 卸载。
+5. 多实例 PD 回放与共享链路争用。
+
+## 数据来源与许可
+
+模型 config 来自 ModelScope 官方或镜像；硬件规格来自 NVIDIA / Huawei 公开产品页；逐条来源见 [docs/HARDWARE.md](docs/HARDWARE.md) 和 `src/catalog/*.ts` 的 `source` 字段。
+
+真实资产统一标记 `partial`：字段已核对不等于权重、框架支持或性能已核验。默认场景、预置和报告都保留这一标记。
+
+本仓库当前未附 `LICENSE` 文件；如需开源发布，请补充明确的许可证后再分发。
