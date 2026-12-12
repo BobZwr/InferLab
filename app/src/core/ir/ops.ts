@@ -10,6 +10,7 @@ import { groupMembers, rankOf } from "../placement/ranks";
 import { averageBytesPerElement, storageBytes } from "./shapes";
 import { gemmCost } from "../cost/gemm";
 import { attentionCost } from "../cost/attention";
+import { hostCost } from "../cost/host";
 import { vectorCost } from "../cost/vector";
 import { commCost } from "../cost/comm";
 import { type CostContext, effectiveRates, finishOp } from "../cost/common";
@@ -106,6 +107,19 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
   };
 
   if (phase === "P" && stage === 0) {
+    add(
+      vectorCost(makeCtx(-1), {
+        id: nextId(-1, "tokenizer"),
+        elements: tokens,
+        instructions: 1,
+        readBytes: tokens * 2,
+        writeBytes: tokens * 4,
+        kind: "tokenizer",
+        formulaId: "vector.tokenizer.v1",
+        sourceIds: ["tokenizer"],
+        assumptions: ["tokenizer 只计 token id 写出；不计文本预处理"],
+      }),
+    );
     const id = nextId(-1, "embedding");
     add(
       vectorCost(makeCtx(-1), {
@@ -127,6 +141,21 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
   for (const layerIndex of input.stageLayers) {
     const layerKind = model.layerTypes[layerIndex] ?? "dense";
     const ctx = makeCtx(layerIndex);
+    if (model.engram?.layerIds.includes(layerIndex)) {
+      const ngram = Math.max(1, model.engram.maxNgram);
+      const dim = Math.max(1, model.engram.headDim);
+      const elements = tokens * ngram * dim;
+      add(
+        hostCost(ctx, {
+          id: nextId(layerIndex, "engram_lookup"),
+          bytes: elements * 2,
+          elements,
+          kind: "engram_lookup",
+          sourceIds: ["engram"],
+          assumptions: ["Engram Host DDR 查表按 ngram × head_dim × 2B 读取代理；未计缓存命中"],
+        }),
+      );
+    }
     const norm1 = vectorCost(ctx, {
       id: nextId(layerIndex, "norm1"),
       elements: tokens * model.hidden,
@@ -161,6 +190,7 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
         K: model.hidden,
         kind: "linear_qkv",
         sourceIds: ["q", "k", "v"],
+        weight: placement.precision.linear,
         assumptions: ["Qwen4 linear attention QKV projection; heads split by TP"],
       });
       add(linearQkv);
@@ -189,6 +219,7 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
         K: model.hidden,
         kind: "mla_q_down",
         sourceIds: ["q_lora_down"],
+        weight: placement.precision.q,
         assumptions: ["MLA 低秩 Q 投影"],
       });
       const qUp = gemmCost(ctx, {
@@ -198,6 +229,7 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
         K: model.mla.qLoraRank,
         kind: "mla_q_up",
         sourceIds: ["q_lora_up"],
+        weight: placement.precision.q,
       });
       const kvDown = gemmCost(ctx, {
         id: nextId(layerIndex, "mla_kv_down"),
@@ -214,20 +246,32 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
       firstGemmOps.push(qDown);
     } else {
       const qWidth = localQ * dq * (model.qGate ? 2 : 1);
-      const qkv = gemmCost(ctx, {
-        id: nextId(layerIndex, "qkv"),
+      const qProj = gemmCost(ctx, {
+        id: nextId(layerIndex, "q_proj"),
         M: tokens,
-        N: qWidth + 2 * localKv * dq,
+        N: qWidth,
         K: model.hidden,
-        kind: "qkv",
-        sourceIds: ["q", "k", "v"],
+        kind: "q_proj",
+        sourceIds: ["q"],
+        weight: placement.precision.q,
         assumptions: [
-          "QKV 合并为一次 GEMM；Q 头按 TP 切，KV 头不足时复制",
+          "Q 投影独立成 GEMM，便于单独配置 Q 精度",
           ...(model.qGate ? ["Q 投影同时输出 sigmoid gate 分支"] : []),
         ],
       });
-      add(qkv);
-      firstGemmOps.push(qkv);
+      add(qProj);
+      firstGemmOps.push(qProj);
+      add(
+        gemmCost(ctx, {
+          id: nextId(layerIndex, "kv_proj"),
+          M: tokens,
+          N: 2 * localKv * dq,
+          K: model.hidden,
+          kind: "kv_proj",
+          sourceIds: ["k", "v"],
+          assumptions: ["KV 合并为一次 GEMM；KV 头不足时复制"],
+        }),
+      );
       add(
         vectorCost(ctx, {
           id: nextId(layerIndex, "rope"),
@@ -377,6 +421,7 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
         K: attentionOutDim,
         kind: "o_proj",
         sourceIds: ["o_proj"],
+        ...(isLinear ? { weight: placement.precision.linear } : {}),
       }),
     );
     add(
@@ -437,7 +482,8 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
           sourceIds: ["topk"],
         }),
       );
-      const dispatchBytes = tokens * model.hidden * acts;
+      const routedTopK = Math.min(model.topK, model.experts);
+      const dispatchBytes = tokens * routedTopK * model.hidden * acts;
       add(
         commCost(ctx, {
           id: nextId(layerIndex, "dispatch"),
@@ -449,21 +495,31 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
           sourceIds: ["dispatch"],
         }),
       );
-      const perExpert = Math.max(1, Math.ceil((tokens * model.topK) / model.experts));
+      const localAssignments = Math.max(
+        1,
+        Math.ceil((tokens * routedTopK) / Math.max(1, p.ep)),
+      );
       const localExperts = Math.max(1, placement.maxLocalExperts);
+      const activeLocalExperts = Math.max(1, Math.min(localExperts, localAssignments));
+      const perExpert = Math.max(1, Math.ceil(localAssignments / activeLocalExperts));
       add(
         gemmCost(ctx, {
           id: nextId(layerIndex, "grouped_gate_up"),
           M: perExpert,
           N: 2 * model.moeIntermediate,
           K: model.hidden,
-          G: localExperts,
+          G: activeLocalExperts,
           kind: "grouped_gate_up",
           sourceIds: ["gate", "up"],
-          assumptions: ["Grouped GEMM 按本地非空专家累计；权重只对活跃组读取"],
+          weight: placement.precision.expert,
+          activation: placement.precision.expert,
+          assumptions: [
+            "Grouped GEMM 按 EP rank 的预计非空专家累计；权重只对活跃组读取",
+            "perExpert 按 tokens×topK/EP 均分，未使用路由倾斜分布",
+          ],
         }),
       );
-      const expertElements = perExpert * localExperts * model.moeIntermediate;
+      const expertElements = perExpert * activeLocalExperts * model.moeIntermediate;
       add(
         vectorCost(ctx, {
           id: nextId(layerIndex, "grouped_swiglu"),
@@ -482,9 +538,11 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
           M: perExpert,
           N: model.hidden,
           K: model.moeIntermediate,
-          G: localExperts,
+          G: activeLocalExperts,
           kind: "grouped_down",
           sourceIds: ["down"],
+          weight: placement.precision.expert,
+          activation: placement.precision.expert,
         }),
       );
       add(
@@ -617,7 +675,7 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
         savedHbmBytes,
         savedL2Bytes,
         savedS,
-        note: "norm1+qkv 融合：仅省一次启动与 norm 输出/QKV 输入的激活往返；FLOPs 不变",
+        note: "norm1+首个 QKV/投影 GEMM 融合：仅省一次启动与激活往返；FLOPs 不变",
       });
     }
   }

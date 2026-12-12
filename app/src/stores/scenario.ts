@@ -3,7 +3,7 @@ import { defineStore } from "pinia";
 import type { Scene } from "../schema/types";
 import { parseScene, SceneValidationError, createDefaultScene } from "../schema/scene";
 import { hashObject } from "../schema/hash";
-import { createRealScene, listDevices, listModels, listTopologies, EFFICIENCIES } from "../catalog";
+import { createRealScene, listDevices, listModels, listTopologies, EFFICIENCIES, validateSceneCatalog } from "../catalog";
 
 const STORAGE_KEY = "llm-infer-estimator.scene.v2";
 
@@ -72,6 +72,10 @@ export const useScenarioStore = defineStore("scenario", () => {
   function apply(next: Scene): boolean {
     try {
       const parsed = parseScene(next);
+      const assetReasons = validateSceneCatalog(parsed);
+      if (assetReasons.length > 0) {
+        throw new SceneValidationError(assetReasons);
+      }
       draft.value = clone(parsed);
       snapshot.value = deepFreeze(clone(parsed));
       sceneHash.value = hashObject(parsed);

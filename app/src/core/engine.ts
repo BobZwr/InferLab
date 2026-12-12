@@ -251,14 +251,32 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
       warnings.push(`使用${efficiency.assumed ? "假设" : ""}效率档 ${efficiency.id}；结果不是校准值。`);
     }
     warnings.push(...precision.notes, ...placement.notes, ...compiled.warnings);
+    const requestedContext =
+      scene.runtime.prefixTokens + scene.workload.prompt + scene.workload.output;
+    if (model.maxContext && requestedContext > model.maxContext) {
+      warnings.push(
+        `请求上下文 ${requestedContext} 超过模型 max_position_embeddings=${model.maxContext}；结果按截断前负载计算。`,
+      );
+    }
     if (scene.runtime.firstToken === "D") {
       warnings.push("首 token 由 D 侧生成：交接和首个 D 步进入 TTFT。");
     }
     if (scene.runtime.draftSteps > 0) {
-      warnings.push("投机解码未接入首版估算；draftSteps 仅记录，不改变结果。");
+      warnings.push(
+        `投机解码按 ${scene.runtime.draftSteps} 步 × ${(scene.runtime.draftAcceptance * 100).toFixed(0)}% 接受率线性加速；未计草稿模型与树验证成本。`,
+      );
     }
     if (scene.runtime.offloadTokens > 0) {
-      warnings.push("KV 卸载未接入首版估算；offloadTokens 仅记录。");
+      warnings.push(
+        `KV 卸载 ${scene.runtime.offloadTokens} tokens：容量按常驻扣除，decode 按 host ${(
+          (placement.device.hostBw ?? 64e9) / 1e9
+        ).toFixed(0)} GB/s 读取代理计。`,
+      );
+    }
+    if (scene.pd.budget > placement.topology.cards) {
+      warnings.push(
+        `PD 预算 ${scene.pd.budget} 超过拓扑 ${placement.topology.id} 的 ${placement.topology.cards} 卡；搜索仍按预算枚举。`,
+      );
     }
     if (scene.runtime.prefixTokens > 0) {
       warnings.push("Prefix 命中按 HBM 读取近似；远端加载排队未接入。");
@@ -326,10 +344,27 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
     const decodeLatency = pipelineLatency(stageTimesD);
     const decodePipelineS =
       parallel.pp > 1 ? pipelineTime(stageTimesD, batch) : decodeLatency;
+    const offloadedTokens = Math.min(
+      Math.max(0, scene.runtime.offloadTokens),
+      scene.runtime.prefixTokens + scene.workload.prompt + scene.workload.output,
+    );
+    const kvResidentTokens = scene.runtime.prefixTokens + scene.workload.prompt;
+    const offloadS =
+      offloadedTokens > 0 && kvResidentTokens > 0
+        ? (kvPerRequestBytes(placement, kvResidentTokens) *
+            (offloadedTokens / Math.max(1, kvResidentTokens + scene.workload.output))) /
+          Math.max(1, placement.device.hostBw ?? 64e9)
+        : 0;
+    const decodeEffectiveS = decodeLatency + offloadS;
+    const decodeEffectivePipelineS = decodePipelineS + offloadS;
+    const draftTokensPerStep =
+      Math.max(0, scene.runtime.draftSteps) * Math.min(1, Math.max(0, scene.runtime.draftAcceptance));
+    const speculativeTokensPerStep = 1 + draftTokensPerStep;
     const promptTps = (batch * parallel.dp * scene.workload.prompt) / Math.max(1e-12, prefillPipelineS);
-    const outputTps = (batch * parallel.dp) / Math.max(1e-12, decodePipelineS);
+    const outputTps =
+      (batch * parallel.dp * speculativeTokensPerStep) / Math.max(1e-12, decodeEffectivePipelineS);
     const qps = outputTps / scene.workload.output;
-    const tpotS = decodeLatency;
+    const tpotS = decodeEffectiveS / speculativeTokensPerStep;
     const singleUserTps = tpotS > 0 ? 1 / tpotS : null;
     const netEff = scene.mode === "theory" ? 1 : efficiency.network;
     const handoffS =
@@ -339,7 +374,7 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
             Math.max(1, scene.pd.linkGBs * 1e9 * netEff)
         : 0;
     const serviceTtftS =
-      prefillPipelineS + handoffS + (scene.runtime.firstToken === "D" ? decodeLatency : 0);
+      prefillPipelineS + handoffS + (scene.runtime.firstToken === "D" ? decodeEffectiveS : 0);
     const lambda = scene.workload.arrivalRps;
     const mu = qps;
     let rho = 0;
@@ -374,7 +409,12 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
       placement,
       phase: "P",
       batch,
-      residentTokens: scene.runtime.prefixTokens + scene.workload.prompt,
+      residentTokens: Math.max(
+        0,
+        scene.runtime.prefixTokens +
+          scene.workload.prompt -
+          Math.min(scene.runtime.offloadTokens, scene.runtime.prefixTokens + scene.workload.prompt),
+      ),
       tokensForOps: opTokensP,
       commBytes: commP,
       expected: scene.mode === "expected",
@@ -384,8 +424,16 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
       placement,
       phase: "D",
       batch,
-      residentTokens:
-        scene.runtime.prefixTokens + scene.workload.prompt + scene.workload.output,
+      residentTokens: Math.max(
+        0,
+        scene.runtime.prefixTokens +
+          scene.workload.prompt +
+          scene.workload.output -
+          Math.min(
+            scene.runtime.offloadTokens,
+            scene.runtime.prefixTokens + scene.workload.prompt + scene.workload.output,
+          ),
+      ),
       tokensForOps: opTokensD,
       commBytes: commD,
       expected: scene.mode === "expected",

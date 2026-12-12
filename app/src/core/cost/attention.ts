@@ -35,7 +35,7 @@ export function attentionCost(ctx: CostContext, params: AttentionParams): OpCost
   const lkvPerRequest = Math.max(1, params.Lkv / batch);
   const queryBlocks = Math.max(1, Math.ceil(lqPerRequest / 64));
   const kvBlocks = Math.max(1, Math.ceil(lkvPerRequest / 64));
-  const hbmBytes = qBytes + kvUnique * queryBlocks + outBytes;
+  const hbmBytes = qBytes + kvUnique + outBytes;
   const l2Bytes = qBytes * kvBlocks + kvUnique * queryBlocks + outBytes;
   const matmulFlops = 2 * params.A * params.Hq * (isMla ? params.dq + dkv : params.dq + params.dv);
   const softmaxFlops = 5 * params.A * params.Hq;

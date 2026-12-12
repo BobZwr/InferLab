@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { createRealScene, getDevice, getModel, listDevices, listModels, listTopologies, buildPreset, PENDING_MODELS } from "../../src/catalog";
+import { createRealScene, getDevice, getModel, getTopology, listDevices, listModels, listTopologies, buildPreset, PENDING_MODELS, validateSceneCatalog } from "../../src/catalog";
+import {
+  customHardwareBundle,
+  importDevice,
+  importHardware,
+  importTopology,
+  removeCustomDevice,
+  removeCustomTopology,
+} from "../../src/catalog/customHardware";
+import { exportAssetBundle, importAssetBundle } from "../../src/catalog/bundle";
 import { estimateCandidate, scanScene } from "../../src/core/engine";
 
 describe("real assets", () => {
@@ -30,35 +39,53 @@ describe("real assets", () => {
     expect(listTopologies().every((topology) => topology.support === "partial")).toBe(true);
   });
 
-  it("builds DeepSeek-V4.1 native, W8A8 and FP4 presets", () => {
-    const native = buildPreset("deepseek-v4.1-flash-native", createRealScene());
-    const w8a8 = buildPreset("deepseek-v4.1-flash-w8a8", createRealScene());
-    const fp4 = buildPreset("deepseek-v4.1-flash-fp4", createRealScene());
-    expect(native.modelId).toBe("deepseek-v4.1-flash");
-    expect(native.precision.w).toBe("BF16");
-    expect(w8a8.precision.w).toBe("INT8");
-    expect(fp4.precision.w).toBe("MXFP4");
-    expect(fp4.devices).toEqual(["nvidia-b200-sxm-192gb"]);
-    expect(native.parallel.ep).toBe(32);
-    expect(native.parallel.tp * native.parallel.dp).toBe(32);
-    expect(native.topologyId).toBe("nvidia-cluster-1024");
-    const nativeCandidate = estimateCandidate({ scene: native, deviceId: native.devices[0] });
-    const w8a8Candidate = estimateCandidate({ scene: w8a8, deviceId: w8a8.devices[0] });
-    const fp4Candidate = estimateCandidate({ scene: fp4, deviceId: fp4.devices[0] });
-    expect(nativeCandidate.status).not.toBe("INVALID");
-    expect(w8a8Candidate.status).not.toBe("INVALID");
-    expect(fp4Candidate.status).not.toBe("INVALID");
-    expect(nativeCandidate.peakBytes).not.toBeNull();
-    expect(w8a8Candidate.peakBytes).not.toBeNull();
-    expect(fp4Candidate.peakBytes).not.toBeNull();
-    expect(w8a8Candidate.peakBytes!).toBeLessThan(nativeCandidate.peakBytes!);
-    expect(fp4Candidate.peakBytes!).toBeLessThan(w8a8Candidate.peakBytes!);
+  it("builds the DeepSeek-V4.1 official precision preset", () => {
+    const model = getModel("deepseek-v4.1-flash");
+    expect(model?.precisionOptions?.map((option) => option.id)).toEqual(["official-fp8-fp4"]);
+    const official = buildPreset("deepseek-v4.1-flash-official", createRealScene());
+    expect(official.modelId).toBe("deepseek-v4.1-flash");
+    expect(official.precision.w).toBe("FP8");
+    expect(official.precision.a).toBe("FP8");
+    expect(official.precision.expert).toBe("FP4");
+    expect(official.precision.kv).toBe("FP4");
+    expect(official.parallel.ep).toBe(32);
+    expect(official.parallel.tp * official.parallel.dp).toBe(32);
+    expect(official.topologyId).toBe("nvidia-cluster-1024");
+    const candidate = estimateCandidate({ scene: official, deviceId: official.devices[0] });
+    expect(candidate.status).not.toBe("INVALID");
+    expect(candidate.peakBytes).not.toBeNull();
+
+    const b200 = estimateCandidate({ scene: official, deviceId: "nvidia-b200-sxm-192gb" });
+    const grouped = b200.opCosts.find((op) => op.kind === "grouped_gate_up");
+    expect(grouped?.dtype).toContain("FP4");
   }, 30000);
+  it("validates catalog references and model context", () => {
+    const scene = createRealScene();
+    expect(validateSceneCatalog(scene)).toEqual([]);
+
+    const missing = { ...scene, devices: ["nvidia-h100-sxm-80gb", "missing-device"] };
+    expect(
+      validateSceneCatalog(missing).some((item) => item.code === "E_DEVICE_NOT_FOUND"),
+    ).toBe(true);
+
+    const overContext = {
+      ...scene,
+      workload: { ...scene.workload, prompt: 1_048_576, output: 2 },
+    };
+    expect(
+      validateSceneCatalog(overContext).some((item) => item.code === "E_CONTEXT_EXCEEDS_MODEL"),
+    ).toBe(true);
+  });
+
   it("loads the default DeepSeek-V4.1 + NVIDIA scene", () => {
     const scene = createRealScene();
     const model = getModel(scene.modelId);
     expect(model?.numLayers).toBe(40);
     expect(model?.hidden).toBe(5120);
+    expect(scene.precision).toEqual(model?.precisionOptions?.[0]?.precision);
+    expect(scene.precision.w).toBe("FP8");
+    expect(scene.precision.expert).toBe("FP4");
+    expect(scene.precision.kv).toBe("FP4");
     expect(getDevice(scene.devices[0])?.memoryLabel).toBe("80 GB");
     const candidate = estimateCandidate({ scene, deviceId: scene.devices[0] });
     expect(candidate.status).not.toBe("INVALID");
@@ -116,6 +143,96 @@ describe("real assets", () => {
     expect(candidate.opCosts.some((op) => op.kind === "attention_gqa")).toBe(true);
     expect(candidate.opCosts.some((op) => op.kind === "attn_gate")).toBe(true);
   }, 30000);
+
+  it("validates imported custom hardware definitions", () => {
+    const device = importDevice({
+      id: "test-accelerator",
+      name: "Test Accelerator",
+      memoryBytes: 96e9,
+      denseFlops: 500e12,
+      hbmBw: 3e12,
+      supportedDtypes: ["BF16", "FP16", "FP8", "MXFP4"],
+      dtypePeak: { FP8: 900e12 },
+    });
+    expect(device.id).toBe("custom-device-test-accelerator");
+    expect(device.support).toBe("partial");
+    expect(device.dtypePeak.BF16).toBe(500e12);
+    expect(device.dtypePeak.FP8).toBe(900e12);
+    expect(device.dtypePeak.MXFP4).toBeUndefined();
+    expect(device.calibration?.status).toBe("estimated");
+
+    const topology = importTopology({
+      id: "test-cluster",
+      name: "Test Cluster",
+      cards: 16,
+      cardsPerDomain: 8,
+      intraBw: 400e9,
+      interBw: 50e9,
+    });
+    expect(topology.id).toBe("custom-topology-test-cluster");
+    expect(topology.cardsPerDomain).toBe(8);
+    expect(topology.interBw).toBe(50e9);
+    expect(() =>
+      importTopology({ id: "bad", cards: 16, cardsPerDomain: 6, intraBw: 1e9 }),
+    ).toThrow();
+  });
+
+  it("registers, bundles and removes custom hardware", () => {
+    const imported = importHardware({
+      devices: [
+        {
+          id: "crud-device",
+          name: "CRUD Device",
+          memoryBytes: 32e9,
+          denseFlops: 100e12,
+          hbmBw: 1e12,
+          supportedDtypes: ["BF16", "FP16", "FP8"],
+        },
+      ],
+      topologies: [
+        {
+          id: "crud-topology",
+          name: "CRUD Topology",
+          cards: 8,
+          cardsPerDomain: 8,
+          intraBw: 400e9,
+        },
+      ],
+    });
+    expect(imported.devices).toHaveLength(1);
+    expect(imported.topologies).toHaveLength(1);
+    expect(getDevice(imported.devices[0].id)?.name).toBe("CRUD Device");
+    expect(getTopology(imported.topologies[0].id)?.cards).toBe(8);
+    const bundle = customHardwareBundle();
+    expect(bundle.devices.some((device) => device.id === imported.devices[0].id)).toBe(true);
+    expect(removeCustomDevice(imported.devices[0].id)).toBe(true);
+    expect(removeCustomTopology(imported.topologies[0].id)).toBe(true);
+    expect(getDevice(imported.devices[0].id)).toBeUndefined();
+    expect(getTopology(imported.topologies[0].id)).toBeUndefined();
+  });
+
+  it("round-trips a custom hardware asset bundle", () => {
+    const imported = importHardware({
+      devices: [
+        {
+          id: "bundle-device",
+          name: "Bundle Device",
+          memoryBytes: 64e9,
+          denseFlops: 200e12,
+          hbmBw: 2e12,
+          supportedDtypes: ["BF16", "FP16"],
+        },
+      ],
+    });
+    const bundle = exportAssetBundle();
+    expect(bundle.devices.some((device) => device.id === imported.devices[0].id)).toBe(true);
+    removeCustomDevice(imported.devices[0].id);
+    expect(getDevice(imported.devices[0].id)).toBeUndefined();
+    const restored = importAssetBundle(bundle);
+    expect(restored.devices).toBeGreaterThanOrEqual(1);
+    expect(getDevice(imported.devices[0].id)?.name).toBe("Bundle Device");
+    removeCustomDevice(imported.devices[0].id);
+  });
 
   it("scans the three real devices", () => {
     const scene = createRealScene();

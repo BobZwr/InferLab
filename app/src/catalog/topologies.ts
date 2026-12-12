@@ -12,7 +12,7 @@ export const TOPOLOGIES: Record<string, TopologySpec> = {
     interStartupS: null,
     verified: false,
     support: "synthetic",
-    source: "开发手册第 4 节最小拓扑；无跨域规格",
+    source: "toy fixture 最小拓扑；无跨域规格",
   },
   "demo-cluster-v1": {
     id: "demo-cluster-v1",

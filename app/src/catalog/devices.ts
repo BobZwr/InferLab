@@ -27,7 +27,7 @@ export const DEVICES: Record<string, DeviceSpec> = {
     efficiency: assumed,
     verified: false,
     support: "synthetic",
-    source: "开发手册第 4 节最小设备定义",
+    source: "toy fixture 最小设备定义",
   },
   "toy-chip-v2": {
     id: "toy-chip-v2",

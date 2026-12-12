@@ -3,11 +3,18 @@ import { computed, ref } from "vue";
 import { useScenarioStore } from "../stores/scenario";
 import { useRunStore } from "../stores/run";
 import { useUiStore } from "../stores/ui";
-import { importModelConfig, registerCustomModel, type ImportModelResult } from "../catalog/custom";
-import { registerEfficiency } from "../catalog/profiles";
+import { importModelConfig, registerCustomModel, removeCustomModel, type ImportModelResult } from "../catalog/custom";
+import {
+  customHardwareBundle,
+  importHardware,
+  removeCustomDevice,
+  removeCustomTopology,
+} from "../catalog/customHardware";
+import { isBuiltinEfficiency, registerEfficiency, removeCustomEfficiency } from "../catalog/profiles";
+import { exportAssetBundle, importAssetBundle } from "../catalog/bundle";
 import { deviceMemoryLabel } from "../ui/format";
 import type { EfficiencyProfile, Scene } from "../schema/types";
-import { downloadJson } from "../export/report";
+import { downloadJson, validateReport } from "../export/report";
 import { PENDING_MODELS, SCENARIO_PRESETS, buildPreset, createRealScene } from "../catalog";
 
 const scenario = useScenarioStore();
@@ -19,6 +26,8 @@ const fileName = ref("");
 const efficiencyPreview = ref<EfficiencyProfile | null>(null);
 const efficiencyError = ref("");
 const efficiencyFile = ref("");
+const hardwareError = ref("");
+const hardwareSummary = ref("");
 
 const models = computed(() => scenario.models);
 const customModels = computed(() => models.value.filter((model) => model.id.startsWith("custom-")));
@@ -76,12 +85,103 @@ function usePreset(id: (typeof SCENARIO_PRESETS)[number]["id"]): void {
   }
 }
 
+async function importHardwareFile(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  hardwareError.value = "";
+  hardwareSummary.value = "";
+  try {
+    const raw = JSON.parse(await file.text()) as unknown;
+    const result = importHardware(raw);
+    scenario.refreshCatalog();
+    hardwareSummary.value = [
+      `设备 ${result.devices.length} 个`,
+      `拓扑 ${result.topologies.length} 个`,
+      ...result.warnings,
+    ].join("；");
+    if (!result.devices.length && !result.topologies.length) {
+      hardwareError.value = "没有导入任何设备或拓扑";
+    } else {
+      ui.toast("自定义硬件已导入，可在图表数据源中选择");
+    }
+  } catch (error) {
+    hardwareError.value = error instanceof Error ? error.message : String(error);
+  }
+}
+
+function exportCustomHardware(): void {
+  const bundle = customHardwareBundle();
+  if (!bundle.devices.length && !bundle.topologies.length) {
+    ui.toast("没有自定义设备或拓扑可导出");
+    return;
+  }
+  downloadJson("inferlab-custom-hardware.json", bundle);
+  ui.toast("自定义硬件已导出");
+}
+
+function deleteModel(id: string): void {
+  if (scenario.snapshot.modelId === id) {
+    ui.toast("当前场景正在使用该模型，先切换模型再删除");
+    return;
+  }
+  if (!window.confirm(`删除自定义模型 ${id}？`)) return;
+  if (removeCustomModel(id)) {
+    scenario.refreshCatalog();
+    ui.toast("自定义模型已删除");
+  }
+}
+
+function deleteDevice(id: string): void {
+  if (scenario.snapshot.devices.includes(id)) {
+    ui.toast("当前场景正在使用该设备，先从图表数据源移除再删除");
+    return;
+  }
+  if (!window.confirm(`删除自定义设备 ${id}？`)) return;
+  if (removeCustomDevice(id)) {
+    scenario.refreshCatalog();
+    ui.toast("自定义设备已删除");
+  }
+}
+
+function deleteTopology(id: string): void {
+  if (scenario.snapshot.topologyId === id) {
+    ui.toast("当前场景正在使用该拓扑，先切换拓扑再删除");
+    return;
+  }
+  if (!window.confirm(`删除自定义拓扑 ${id}？`)) return;
+  if (removeCustomTopology(id)) {
+    scenario.refreshCatalog();
+    ui.toast("自定义拓扑已删除");
+  }
+}
+
+function deleteEfficiency(id: string): void {
+  if (scenario.snapshot.efficiencyId === id) {
+    ui.toast("当前场景正在使用该效率档，先切换再删除");
+    return;
+  }
+  if (!window.confirm(`删除自定义效率档 ${id}？`)) return;
+  if (removeCustomEfficiency(id)) {
+    scenario.refreshCatalog();
+    ui.toast("自定义效率档已删除");
+  }
+}
+
 async function importScene(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
   try {
     const raw = JSON.parse(await file.text()) as Record<string, unknown>;
+    if (raw.scene) {
+      const validation = validateReport(raw);
+      if (validation.errors.length) {
+        ui.toast(validation.errors[0]);
+        return;
+      }
+      if (validation.warnings.length) ui.toast(validation.warnings[0]);
+    }
     const scene = (raw.scene ?? raw) as Scene;
     if (scenario.apply(scene)) {
       ui.toast("场景已导入并重算");
@@ -167,6 +267,32 @@ function exportAssets(): void {
   });
   ui.toast("已导出资产快照");
 }
+
+function exportBundle(): void {
+  const bundle = exportAssetBundle();
+  downloadJson("inferlab-assets.json", bundle);
+  ui.toast(
+    `已导出资产包：${bundle.models.length} 模型 / ${bundle.devices.length} 设备 / ${bundle.topologies.length} 拓扑 / ${bundle.efficiencies.length} 效率档`,
+  );
+}
+
+async function importBundle(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  try {
+    const result = importAssetBundle(JSON.parse(await file.text()) as unknown);
+    scenario.refreshCatalog();
+    ui.toast(
+      `资产包已导入：${result.models} 模型 / ${result.devices} 设备 / ${result.topologies} 拓扑 / ${result.efficiencies} 效率档`,
+    );
+    if (result.warnings.length) {
+      hardwareSummary.value = result.warnings.join("；");
+    }
+  } catch (error) {
+    ui.toast(error instanceof Error ? error.message : String(error));
+  }
+}
 </script>
 
 <template>
@@ -181,13 +307,14 @@ function exportAssets(): void {
       </div>
       <div class="page-actions">
         <button @click="exportAssets">导出资产快照</button>
+        <button @click="exportBundle">导出资产包</button>
         <button @click="resetUi">恢复真实演示场景</button>
       </div>
     </div>
 
     <div class="card" style="margin-bottom: 16px">
       <div class="card-head">
-        <div><h2>预置场景</h2><div class="sub">DeepSeek-V4.1-Flash 的原生 BF16、W8A8 与 FP4 部署口径</div></div>
+        <div><h2>预置场景</h2><div class="sub">只使用模型 config 声明的精度方案</div></div>
         <span class="tag warn">V4.1 高级路径代理</span>
       </div>
       <div class="chips">
@@ -196,7 +323,7 @@ function exportAssets(): void {
         </button>
       </div>
       <div class="sub" style="margin-top: 8px">
-        TP8 / DP4 / EP32，32 卡容量基线（arrival=0）；compress_ratios、DSA indexer、Engram、hc_mult、视觉塔未实现，按 MLA-like 代理。
+        TP8 / DP4 / EP32，32 卡容量基线（arrival=0）；Engram 按 Host DDR proxy 计，DSA/CSA indexer、hc_mult、视觉塔尚未进入主账。
       </div>
     </div>
 
@@ -215,6 +342,20 @@ function exportAssets(): void {
             <b>{{ preview.model.name }}</b> · {{ preview.model.numLayers }} 层 · H={{ preview.model.hidden }} ·
             Q/KV={{ preview.model.qHeads }}/{{ preview.model.kvHeads }} · {{ preview.model.attention }} ·
             {{ preview.model.ffn === "moe" ? `${preview.model.experts} 专家 top-${preview.model.topK}` : "Dense" }}
+            <div v-if="preview.model.attentionLayerTypes" class="sub">
+              · Attention: {{ preview.model.attentionLayerTypes.filter((v) => v === "full").length }} full /
+              {{ preview.model.attentionLayerTypes.filter((v) => v === "linear").length }} linear
+              · qGate {{ preview.model.qGate ? "on" : "off" }}
+            </div>
+            <div v-if="preview.model.precisionOptions?.length" class="sub">
+              · 精度：{{ preview.model.precisionOptions.map((option) => option.label).join(" / ") }}
+            </div>
+            <div v-if="preview.model.vision || preview.model.engram || preview.model.mtpLayers" class="sub">
+              · 结构：
+              <span v-if="preview.model.vision">vision {{ preview.model.vision.layers }}L</span>
+              <span v-if="preview.model.engram"> · Engram {{ preview.model.engram.layerIds.length }}L</span>
+              <span v-if="preview.model.mtpLayers"> · MTP {{ preview.model.mtpLayers }}L</span>
+            </div>
             <div v-for="warning in preview.warnings" :key="warning" class="sub">· {{ warning }}</div>
           </div>
           <div class="row" style="margin-top: 10px">
@@ -224,6 +365,25 @@ function exportAssets(): void {
         </div>
         <div v-else class="sub" style="margin-top: 10px">
           仅解析配置字段；未知/缺失字段会保留警告，不能把导入模型当作已验证资产。
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>导入设备 / 拓扑</h2><span class="tag warn">本地 JSON</span></div>
+        <div class="form-grid">
+          <label class="field full">
+            选择 hardware JSON
+            <input type="file" accept=".json" data-testid="hardware-input" @change="importHardwareFile" />
+          </label>
+        </div>
+        <div v-if="hardwareError" class="notice warn" style="margin-top: 10px">{{ hardwareError }}</div>
+        <div v-if="hardwareSummary" class="notice" style="margin-top: 10px">{{ hardwareSummary }}</div>
+        <div class="row end" style="margin-top: 10px">
+          <button class="small" @click="exportCustomHardware">导出自定义硬件</button>
+        </div>
+        <div class="sub" style="margin-top: 10px">
+          支持单个设备/拓扑或 <span class="mono">{ "devices": [], "topologies": [] }</span>；ID 会自动加
+          <span class="mono">custom-device-</span> / <span class="mono">custom-topology-</span> 前缀，保存在本地。
         </div>
       </div>
 
@@ -241,6 +401,10 @@ function exportAssets(): void {
         <div class="field" style="margin-top: 12px">
           导入报告或场景 JSON
           <input type="file" accept=".json" data-testid="scene-input" @change="importScene" />
+        </div>
+        <div class="field" style="margin-top: 12px">
+          导入完整资产包
+          <input type="file" accept=".json" data-testid="asset-bundle-input" @change="importBundle" />
         </div>
         <div class="notice" style="margin-top: 10px">
           存储不可用时回退会话内存；迁移失败保留旧快照；自定义模型保存在本地，换机器需重新导入 config.json。
@@ -285,7 +449,10 @@ function exportAssets(): void {
               <td><span class="tag" :class="model.support === 'verified' ? 'ok' : model.support === 'synthetic' ? 'muted' : 'warn'">{{ model.support }}</span></td>
               <td>{{ model.verified ? "是" : "否" }}</td>
               <td class="wrap">{{ model.notes.join("；") }}</td>
-              <td><button class="small" @click="useModel(model.id)">使用</button></td>
+              <td>
+                <button class="small" @click="useModel(model.id)">使用</button>
+                <button v-if="model.id.startsWith('custom-')" class="small" @click="deleteModel(model.id)">删除</button>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -301,7 +468,7 @@ function exportAssets(): void {
         <div class="sub" style="margin-bottom: 8px">真实设备：compute / HBM 来自厂商公开页；L2 / units / tile / vector / launch 为估算。效率档目前全部为 assumed-v1，尚无 per-op 实测校准。</div>
         <div class="scroll">
           <table>
-            <thead><tr><th>ID</th><th>显存</th><th>BF16</th><th>HBM</th><th>L2</th><th>单元</th><th>tile</th><th>启动</th><th>支持</th><th>校准</th><th>来源</th></tr></thead>
+            <thead><tr><th>ID</th><th>显存</th><th>BF16</th><th>HBM</th><th>L2</th><th>单元</th><th>tile</th><th>启动</th><th>支持</th><th>校准</th><th>来源</th><th></th></tr></thead>
             <tbody>
               <tr v-for="device in scenario.devices" :key="device.id" :class="{ selected: scenario.snapshot.devices[0] === device.id }">
                 <td class="mono">{{ device.id }}</td>
@@ -323,6 +490,9 @@ function exportAssets(): void {
                   </span>
                 </td>
                 <td class="wrap">{{ device.source }}</td>
+                <td>
+                  <button v-if="device.id.startsWith('custom-device-')" class="small" @click="deleteDevice(device.id)">删除</button>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -332,7 +502,7 @@ function exportAssets(): void {
         <div class="card-head"><h2>拓扑与效率档</h2><span class="tag">{{ scenario.topologies.length + scenario.efficiencies.length }}</span></div>
         <div class="scroll">
           <table>
-            <thead><tr><th>ID</th><th>类型</th><th>规模</th><th>域内</th><th>跨域</th><th>状态</th></tr></thead>
+            <thead><tr><th>ID</th><th>类型</th><th>规模</th><th>域内</th><th>跨域</th><th>状态</th><th></th></tr></thead>
             <tbody>
               <tr v-for="topology in scenario.topologies" :key="topology.id">
                 <td class="mono">{{ topology.id }}</td>
@@ -341,6 +511,9 @@ function exportAssets(): void {
                 <td>{{ (topology.intraBw / 1e9).toFixed(0) }} GB/s</td>
                 <td>{{ topology.interBw === null ? "缺失" : `${(topology.interBw / 1e9).toFixed(0)} GB/s` }}</td>
                 <td><span class="tag" :class="topology.support === 'partial' ? 'warn' : 'muted'">{{ topology.support === 'verified' ? '核验' : topology.support === 'partial' ? '部分' : '合成' }}</span></td>
+                <td>
+                  <button v-if="topology.id.startsWith('custom-topology-')" class="small" @click="deleteTopology(topology.id)">删除</button>
+                </td>
               </tr>
               <tr v-for="efficiency in scenario.efficiencies" :key="efficiency.id">
                 <td class="mono">{{ efficiency.id }}</td>
@@ -349,6 +522,9 @@ function exportAssets(): void {
                 <td>n {{ efficiency.network }}</td>
                 <td>{{ efficiency.assumed ? "假设" : "物理" }}</td>
                 <td><span class="tag" :class="efficiency.assumed ? 'warn' : 'ok'">{{ efficiency.source }}</span></td>
+                <td>
+                  <button v-if="!isBuiltinEfficiency(efficiency.id)" class="small" @click="deleteEfficiency(efficiency.id)">删除</button>
+                </td>
               </tr>
             </tbody>
           </table>

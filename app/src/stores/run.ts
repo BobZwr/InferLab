@@ -81,6 +81,14 @@ export const useRunStore = defineStore("run", () => {
     if (!reply || reply.runId !== runId.value) return;
     if (reply.type === "partial") {
       mergeRows(reply.rows);
+      if (reply.sensitivity) {
+        const incoming = reply.sensitivity;
+        const ids = new Set(incoming.map((row) => row.id));
+        sensitivityRows.value = [
+          ...sensitivityRows.value.filter((row) => !ids.has(row.id)),
+          ...incoming,
+        ];
+      }
       status.value = "partial";
       error.value = null;
       return;
@@ -162,6 +170,7 @@ export const useRunStore = defineStore("run", () => {
       arrivalRps?: number;
       firstToken?: "P" | "D";
       maxResults?: number;
+      deepSearch?: boolean;
     },
   ): string {
     pdConsidered.value = 0;

@@ -76,21 +76,32 @@ export async function executeJob(
       return;
     }
     if (message.job === "pd") {
-      let pCandidates = options.pCandidates ?? [];
-      let dCandidates = options.dCandidates ?? [];
+      const pCandidatesInit = options.pCandidates ?? [];
+      const dCandidatesInit = options.dCandidates ?? [];
+      let pCandidates = pCandidatesInit;
+      let dCandidates = dCandidatesInit;
       const rejected: RejectionSummary[] = [];
-      if (pCandidates.length === 0) {
+      const pdGrid = {
+        tp: [1, 2, 4, 8],
+        pp: [1, 2, 4],
+        dp: [1, 2, 4],
+        pcp: [1, 2, 4],
+        dcp: [1, 2, 4],
+        ep: [1, 2, 4, 8, 16, 32],
+        batch: [1, 2, 4, 8],
+      };
+      if (options.deepSearch || pCandidates.length === 0) {
         const scan = scanScene(
           { ...scene, devices: [scene.pd.pDeviceId] },
-          { maxCandidates: options.maxCandidates ?? 80 },
+          { maxCandidates: options.maxCandidates ?? 160, grid: pdGrid },
         );
         pCandidates = scan.candidates;
         rejected.push(...scan.rejected);
       }
-      if (dCandidates.length === 0) {
+      if (options.deepSearch || dCandidates.length === 0) {
         const scan = scanScene(
           { ...scene, devices: [scene.pd.dDeviceId] },
-          { maxCandidates: options.maxCandidates ?? 80 },
+          { maxCandidates: options.maxCandidates ?? 160, grid: pdGrid },
         );
         dCandidates = scan.candidates;
         rejected.push(...scan.rejected);
@@ -150,6 +161,20 @@ export async function executeJob(
         rows = precisionSensitivity(scene, request.deviceId);
       } else {
         rows = epSensitivity(scene, request.deviceId, request.eps);
+      }
+      if (check()) return;
+      for (let index = 0; index < rows.length; index++) {
+        if (check()) return;
+        emit({
+          type: "partial",
+          runId,
+          batchId: index,
+          done: index + 1,
+          total: rows.length,
+          rows: [],
+          sensitivity: [rows[index]],
+        });
+        await delay();
       }
       if (check()) return;
       emit({ type: "done", runId, sensitivity: rows });

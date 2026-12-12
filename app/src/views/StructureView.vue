@@ -21,6 +21,36 @@ const stageMap = computed(() =>
   splitLayers(layerCount.value, scenario.snapshot.parallel.pp),
 );
 
+const layerGroups = computed(() => {
+  const spec = model.value;
+  if (!spec) return [];
+  const groups: Array<{
+    start: number;
+    end: number;
+    attention: string;
+    ffn: string;
+    window: number | null;
+  }> = [];
+  for (let layer = 0; layer < spec.numLayers; layer++) {
+    const attention = spec.attentionLayerTypes?.[layer] ?? "full";
+    const ffn = spec.layerTypes[layer] ?? "dense";
+    const window = spec.window;
+    const last = groups.at(-1);
+    if (
+      last &&
+      last.attention === attention &&
+      last.ffn === ffn &&
+      last.window === window &&
+      last.end === layer - 1
+    ) {
+      last.end = layer;
+    } else {
+      groups.push({ start: layer, end: layer, attention, ffn, window });
+    }
+  }
+  return groups;
+});
+
 const visibleLayers = computed(() => {
   const total = layerCount.value;
   if (total <= 10) return Array.from({ length: total }, (_, index) => index);
@@ -56,11 +86,14 @@ const fusion = computed(() =>
 );
 
 const labels: Record<string, string> = {
+  tokenizer: "Tokenizer",
   embedding: "Embedding",
   norm: "Norm",
   norm1: "RMSNorm ①",
   norm2: "RMSNorm ②",
   qkv: "QKV",
+  q_proj: "Q 投影",
+  kv_proj: "KV 投影",
   mla_q_down: "Q low-rank",
   mla_q_up: "Q up",
   mla_kv_down: "KV compress",
@@ -68,6 +101,7 @@ const labels: Record<string, string> = {
   attention: "Attention",
   attention_gqa: "GQA Attention",
   attn_gate: "Attention gate",
+  engram_lookup: "Engram lookup",
   linear_qkv: "Linear QKV",
   linear_attention: "Linear Attention (proxy)",
   attention_mla: "MLA Attention",
@@ -165,6 +199,12 @@ function isComm(op: OpCost): boolean {
           <span v-for="(layers, index) in stageMap" :key="index">
             <span class="dot" style="background: var(--blue)"></span>
             S{{ index }}: L{{ layers[0] }}–L{{ layers.at(-1) }}
+          </span>
+        </div>
+        <div class="section-title">层组</div>
+        <div class="chips">
+          <span v-for="group in layerGroups" :key="group.start" class="chip" :title="`${group.attention} / ${group.ffn}`">
+            L{{ group.start }}–L{{ group.end }} · {{ group.attention }}/{{ group.ffn }} ×{{ group.end - group.start + 1 }}
           </span>
         </div>
       </div>

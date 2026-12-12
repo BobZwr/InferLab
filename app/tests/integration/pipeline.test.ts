@@ -3,7 +3,7 @@ import { createUiScene, getDevice, getModel, getTopology } from "../../src/catal
 import { estimateCandidate, scanScene } from "../../src/core/engine";
 import { paretoFrontier, frontierPoint } from "../../src/search/frontier";
 import { searchPd } from "../../src/search/pd";
-import { buildReport } from "../../src/export/report";
+import { buildReport, validateReport } from "../../src/export/report";
 import { buildPlacement } from "../../src/core/placement/ranks";
 import { resolvePrecision } from "../../src/core/ir/shapes";
 import type { TopologySpec } from "../../src/schema/types";
@@ -28,6 +28,9 @@ describe("integration", () => {
       searchSpace: result.coverage.grid,
     });
     expect(report.schemaVersion).toBe(1);
+    expect(report.reportVersion).toBe(2);
+    expect(typeof report.assetHash).toBe("string");
+    expect(validateReport(report).errors).toEqual([]);
     expect((report.selected as Record<string, unknown>).opCosts).toBeTruthy();
     expect(JSON.stringify(report)).not.toContain("rawPrompt");
   });
@@ -116,14 +119,15 @@ describe("integration", () => {
     }
   });
 
-  it("adds batch and precision sensitivity rows", () => {
+  it("adds batch and model-config precision sensitivity rows", () => {
     const scene = createUiScene();
     const batch = batchSensitivity(scene, "toy-chip-v1", [1, 4, 16]);
     expect(batch).toHaveLength(3);
     expect(batch[0].metric).toBe("batch");
     const precision = precisionSensitivity(scene, "toy-chip-v1");
-    expect(precision.length).toBeGreaterThanOrEqual(6);
+    expect(precision).toHaveLength(1);
     expect(precision[0].metric).toBe("precision");
+    expect(precision[0].label).toBe("BF16（默认）");
   });
 
   it("keys topology lookup from the scene", () => {

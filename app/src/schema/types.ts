@@ -1,6 +1,6 @@
 /** Shared domain types. All durations are seconds, all sizes bytes, all rates per second. */
 
-export type DType = "BF16" | "FP16" | "FP8" | "MXFP4" | "FP4" | "W4A8" | "W4A4" | "INT8";
+export type DType = "BF16" | "FP16" | "FP8" | "MXFP8" | "MXFP4" | "FP4" | "W4A8" | "W4A4" | "INT8";
 export type Phase = "P" | "D";
 export type Bound = "compute" | "hbm" | "l2" | "network" | "host" | "fixed";
 export type OpClass = "gemm" | "attention" | "vector" | "comm" | "memory" | "host";
@@ -21,6 +21,15 @@ export interface PrecisionConfig {
   q: DType;
   kv: DType;
   linear: DType;
+  /** Routed MoE expert weights/activations; shared experts and router use w/a. */
+  expert: DType;
+}
+
+export interface ModelPrecisionOption {
+  id: string;
+  label: string;
+  description: string;
+  precision: PrecisionConfig;
 }
 
 export interface Workload {
@@ -38,6 +47,7 @@ export interface RuntimeConfig {
   offloadTokens: number;
   continuous: boolean;
   draftSteps: number;
+  draftAcceptance: number;
 }
 
 export interface SloConfig {
@@ -88,6 +98,28 @@ export interface MlaSpec {
   ropeDim: number;
 }
 
+export interface VisionSpec {
+  layers: number;
+  hidden: number;
+  heads: number;
+  intermediate: number;
+  patchSize: number;
+}
+
+export interface EngramSpec {
+  layerIds: number[];
+  maxNgram: number;
+  numEmbeddings: number[];
+  headDim: number;
+}
+
+export interface SparseAttentionSpec {
+  indexerHeads: number;
+  indexerHeadDim: number;
+  topK: number;
+  compressRatios: number[];
+}
+
 export interface ModelSpec {
   id: string;
   name: string;
@@ -102,6 +134,8 @@ export interface ModelSpec {
   qHeads: number;
   kvHeads: number;
   headDim: number;
+  /** Maximum trained context from config (`max_position_embeddings`). */
+  maxContext?: number;
   /** Full-attention Q projection also emits a sigmoid output gate (Qwen3.5). */
   qGate?: boolean;
   intermediate: number;
@@ -127,6 +161,12 @@ export interface ModelSpec {
   sharedIntermediate?: number;
   window: number | null;
   mla: MlaSpec | null;
+  vision?: VisionSpec;
+  engram?: EngramSpec;
+  sparseAttention?: SparseAttentionSpec;
+  mtpLayers?: number;
+  /** Only config-declared precision schemes; never inferred combinations. */
+  precisionOptions?: ModelPrecisionOption[];
   notes: string[];
 }
 
@@ -163,6 +203,8 @@ export interface DeviceSpec {
   denseFlops: number;
   vectorFlops: number;
   hbmBw: number;
+  /** Host/PCIe read bandwidth for KV offload / Engram lookup; defaults to 64 GB/s. */
+  hostBw?: number;
   l2Bytes: number;
   l2Bw: number;
   units: number;

@@ -4,7 +4,7 @@
 
 ![总览](docs/assets/overview.png)
 
-> 默认场景：DeepSeek-V4.1-Flash + H100/H200/B200，TP8/DP4/EP32 容量基线，预期模式，`assumed-v1` 效率档。图中的 TTFT/TPOT/显存均可下钻到算子和公式。
+> 默认场景：DeepSeek-V4.1-Flash + H100/H200/B200，官方 FP8/FP4 精度，TP8/DP4/EP32 容量基线，预期模式，`assumed-v1` 效率档。图中的 TTFT/TPOT/显存均可下钻到算子和公式。
 
 ## 目录
 
@@ -22,12 +22,7 @@
 
 ## 项目定位
 
-这个项目面向“给定模型、硬件、并行方式和工作负载，判断能否部署、瓶颈在哪、需要多少卡”的问题。设计基线来自本仓库的：
-
-- [设计说明书 v1.1](LLM-Inference-Estimator-v1.1.html)
-- [开发与联调手册 v1.0](LLM-Inference-Estimator-Development.md)
-- [交互原型 v0.1](Inference-Lab.html)
-- [契约对齐表](docs/CONTRACT.md)
+这个项目面向“给定模型、硬件、并行方式和工作负载，判断能否部署、瓶颈在哪、需要多少卡”的问题。
 
 核心原则：
 
@@ -46,11 +41,11 @@
 | 算子分析 | P/D 切换、shape、循环、执行单元、FLOPs、HBM/L2、强度、算力/带宽利用率、代入式、Batch-ITL 曲线 |
 | 并行策略 | TP/PP/DP/PCP/DCP/EP 着色、域边框、通信组、Q 头/专家放置、PP stage 与显存 |
 | PD 分离 | 预算、P/D 设备、预算步长、首 token、到达率、KV 链路、容量曲线、配比明细、最多 5 组方案 |
-| 敏感性 | 硬件 compute/vector/HBM/L2/容量/通信倍率、序列长度、EP、Batch、精度、EPLB |
+| 敏感性 | 硬件 compute/vector/HBM/L2/容量/通信倍率、序列长度、EP、Batch、EPLB |
 | 端到端 SLO | 复用已选配置扫描长度，TTFT/ITL/E2E 曲线、SLO 门限、逐长度表 |
 | 实测对比 | JSON/CSV 实测导入、同形状误差/达成率、67×7 精度矩阵、独立设备选择 |
-| 真实数据集 | JSON/JSONL/CSV 导入、坏行隔离、合成流量种子、事件回放、分位数、尾请求 |
-| 资产管理 | 场景预置、模型 config 导入、效率档导入、报告/场景再导入、硬件来源与校准状态 |
+| 真实数据集 | JSON/JSONL/CSV/AgentX 导入、坏行隔离、合成流量种子、事件回放、分位数、尾请求 |
+| 资产管理 | 场景预置、模型 config 导入、设备/拓扑 JSON 导入、完整资产包导入导出、效率档导入、报告/场景再导入、硬件来源与校准状态 |
 
 ![算子分析](docs/assets/operators.png)
 
@@ -109,6 +104,18 @@ npm run build:offline
 
 双击 `dist/index.html` 即可断网运行；Worker 构造失败时自动回退主线程。
 
+> **不要直接双击 `app/index.html`。** 它是 Vite 的源码入口，只包含 `<script type="module" src="/src/main.ts">`，没有经过构建；用 `file://` 打开会白屏。开发模式请用 `npm run dev` 访问 `http://127.0.0.1:5173`；离线模式只打开构建产物 `app/dist/index.html`（约 1.6 MB，JS/CSS 已内联）。
+
+### 为什么打开 index.html 是空白？
+
+| 打开的路径 | 结果 | 原因 |
+|---|---|---|
+| `app/index.html` | 白屏 | Vite 源码入口，`/src/main.ts` 需要开发服务器编译 |
+| `app/dist/index.html` | 正常 | `build:offline` 生成的单文件，脚本已内联 |
+| 仓库根目录 `index.html` | 不存在 | 应用入口只在 `app/` 下 |
+
+如果 `dist/index.html` 仍然空白，先确认文件约 1.6 MB，再按 `Ctrl+F5` 强制刷新；仍未加载时查看 DevTools Console 的报错。
+
 ### 常用命令
 
 | 命令 | 说明 |
@@ -131,7 +138,7 @@ npm run build:offline
 4. **调布局**：场景配置里改 TP/PP/DP/PCP/DCP/EP、Batch、长度、首 token、SLO、PD 预算/链路。
 5. **做决策**：看 Pareto 前沿、PD 配比和 SLO；保存最多 5 组方案做同屏对比。
 6. **用实测/回放验证**：实测只进对比页；真实请求导入后回放，查看 TTFT/ITL/E2E 分位数与尾请求。
-7. **导出**：报告 JSON（完整快照与算子账）、候选/算子/实测 XLSX、图表 PNG。
+7. **导出**：报告 JSON（含 `reportVersion`、`assetHash`）、候选/算子/实测 XLSX、图表 PNG。
 
 “图表数据源”当前是**共享**选择：所有图表跟随同一份快照。若需要两个图各自选不同模型同屏对比，需要多模型并行扫描，尚在路线图中。
 
@@ -149,13 +156,22 @@ npm run build:offline
 
 旧模型（DeepSeek-V3/R1、Qwen2.5/Qwen3.0、Kimi、GLM、Llama、Mistral、Mixtral 等）已从可见目录移除；7 个 toy 模型、8 个合成设备、6 个合成拓扑仅作为内部测试夹具，不出现在选择器或资产页。
 
+真实模型的架构与精度方案放在 `app/src/catalog/configs/*.json`；`models.ts` 只负责加载，不在代码里重复硬编码。这些是归一化后的估算配置，只保留架构与精度字段，不是权重仓库的完整原始 `config.json`。
+
+### 精度方案
+
+不再提供自由组合的输入精度。每个模型只列出 config 声明的方案，切换模型时自动套用：
+
+- **DeepSeek-V4.1-Flash**：提供两个 config 方案。官方原生 `quantization_config` 为 FP8 block W8A8 + dynamic activation、routed experts FP4、KV cache FP4；W8A8 方案为权重/激活/专家 INT8，KV/Q/线性层按 BF16。H100/H200 没有 FP4 路径时会明确回退到 FP8。
+- **Qwen3.5-27B / 35B-A3B / 397B-A17B / Qwen4-35B-A3B**：官方权重为 BF16，没有声明其他量化版本，因此只提供 BF16。
+- `expert` 只作用于 routed experts；router 和 shared experts 仍按 `w/a` 计费。
+
 ### DeepSeek-V4.1-Flash 预置
 
-| 预置 | 精度 | 布局 |
+| 预置 | 精度 | 说明 |
 |---|---|---|
-| 原生 BF16 | `w/a/q/kv/linear = BF16` | TP8 / PP1 / DP4 / EP32，32 卡（H100/H200/B200） |
-| W8A8 | `w/a = INT8`，Q/KV 仍 BF16 | 同上 |
-| FP4 | `w/a = MXFP4`，Q/KV 仍 BF16 | 同上布局，仅 B200；H100/H200 无 FP4，选它们会回退 FP8 |
+| 官方原生 FP8/FP4 | `w/a = FP8`，`expert/kv = FP4`，`q/linear = BF16` | 对应官方 `quantization_config`；TP8 / PP1 / DP4 / EP32，32 卡；H100/H200 的 FP4 回退到 FP8 |
+| W8A8（INT8） | `w/a/expert = INT8`，`kv/q/linear = BF16` | 同一布局；对应 W8A8 部署口径 |
 
 入口：顶部“更多”、资产管理页“预置场景”、场景配置 → 模型与精度。
 
@@ -217,7 +233,7 @@ node tools/calibrate.mjs --input samples.json --output efficiency.json --version
 
 | 项 | 结果 |
 |---|---|
-| `npm test` | 56 tests passed（10 个测试文件） |
+| `npm test` | 67 tests passed（11 个测试文件） |
 | `npm run test:e2e` | 8 项 `file://` 冒烟通过 |
 | `npm run test:reference` | 12 reference checks passed |
 | `npm run typecheck` | 通过 |
@@ -238,7 +254,7 @@ node tools/calibrate.mjs --input samples.json --output efficiency.json --version
 - 前沿与暴力非支配一致
 - 实测隔离、损坏输入不渲染伪零值
 
-E2E 覆盖：全页导航、搜索因素、图表数据源切换、FP4 预置与 Qwen3.5 目录、场景应用、报告/PNG/XLSX 下载、回放、PD、模型/效率/流量/实测导入。
+E2E 覆盖：全页导航、搜索因素、图表数据源切换、官方/W8A8 预置与 Qwen3.5 目录、场景应用、报告/PNG/XLSX 下载、回放、PD、模型/效率/流量/实测导入。
 
 ## 目录结构
 
@@ -247,7 +263,7 @@ E2E 覆盖：全页导航、搜索因素、图表数据源切换、FP4 预置与
 ├─ app/
 │  ├─ src/
 │  │  ├─ schema/        Scene、错误码、SHA-256、迁移
-│  │  ├─ catalog/       真实模型/设备/拓扑/效率档、预置、自定义资产
+│  │  ├─ catalog/       模型 config（configs/）、设备/拓扑/效率档、预置、自定义资产
 │  │  ├─ core/
 │  │  │  ├─ ir/         编译、shape、注意力对数、算子生成
 │  │  │  ├─ placement/  rank、通信组、分片
@@ -265,19 +281,15 @@ E2E 覆盖：全页导航、搜索因素、图表数据源切换、FP4 预置与
 │  ├─ tools/            check-reference.mjs、calibrate.mjs
 │  └─ tests/            fixtures、unit、integration、e2e
 ├─ docs/
-│  ├─ CONTRACT.md       设计稿/开发手册的契约对齐
 │  ├─ HARDWARE.md       硬件来源、折算与校准状态
 │  └─ assets/           README 截图
-├─ LLM-Inference-Estimator-v1.1.html
-├─ LLM-Inference-Estimator-Development.md
-└─ Inference-Lab.html
 ```
 
 ## 已知限制与路线
 
 - **效率未实测**：没有目标硬件的 per-op 日志；`assumed-v1` 只是假设档，不是校准值。
-- **V4.1 高级路径代理**：压缩注意力、DSA/CSA、Engram、hc_mult、视觉塔未接入；长上下文成本会偏离。
-- **未实现算子**：Qwen4 线性注意力是 conv/gate/scan 代理；真正的 KDA/GDN 迭代、投机解码、KV 卸载仍未接入，不静默回退。
+- **V4.1 高级路径代理**：Engram Host DDR 查表已按带宽代理接入；DSA/CSA indexer、hc_mult、视觉塔仍未进入成本路径，长上下文成本会偏离。
+- **未实现算子**：Qwen4 线性注意力是 conv/gate/scan 代理；真正的 KDA/GDN 迭代未接入。投机解码按 `draftSteps × 接受率` 线性加速，KV 卸载按 host 带宽代理计，二者都不是实测校准。
 - **回放范围**：按单副本模拟，DP 副本按独立队列线性扩展；PD 多实例只进卡数口径，未并行模拟共享链路。
 - **首 token 口径**：`runtime.firstToken` 显式记录；P-first 与 D-first 的 TTFT/ITL/工作量不同。
 - **共享数据源**：图表当前跟随同一份场景；“两个图各选不同模型”需要多模型并行扫描。
@@ -288,7 +300,7 @@ E2E 覆盖：全页导航、搜索因素、图表数据源切换、FP4 预置与
 1. 多模型并行扫描与同屏对比。
 2. 目标设备 per-op 校准数据接入，升级到 `measured`。
 3. V4.1 压缩注意力/DSA/Engram 的真实成本函数。
-4. 稀疏/线性算子与投机解码、KV 卸载。
+4. 稀疏/线性算子与 EAGLE-3 树验证、draft 模型成本。
 5. 多实例 PD 回放与共享链路争用。
 
 ## 数据来源与许可

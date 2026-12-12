@@ -124,6 +124,21 @@ const headRange = computed(() => {
   const start = selectedCoord.value.tp * perRank;
   return { start, end: start + perRank - 1, perRank };
 });
+
+const layerRows = computed(() => {
+  if (!model.value || !placement.value) return [];
+  const stageOf = new Map<number, number>();
+  placement.value.layersPerStage.forEach((layers, stage) => {
+    for (const layer of layers) stageOf.set(layer, stage);
+  });
+  return Array.from({ length: model.value.numLayers }, (_, layer) => ({
+    layer,
+    stage: stageOf.get(layer) ?? 0,
+    attention: model.value?.attentionLayerTypes?.[layer] ?? "full",
+    ffn: model.value?.layerTypes[layer] ?? "dense",
+    window: model.value?.window ?? null,
+  }));
+});
 </script>
 
 <template>
@@ -235,6 +250,27 @@ const headRange = computed(() => {
           </div>
           <div class="section-title">显存</div>
           <div class="sub">当前候选峰值 {{ fmtBytes(selected.peakBytes) }} / {{ deviceMemoryLabel(placement.device) }}</div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>逐层并行落位</h2><span class="tag">{{ layerRows.length }} 层</span></div>
+          <div class="scroll" style="max-height: 320px">
+            <table>
+              <thead><tr><th>层</th><th>PP</th><th>Attention</th><th>FFN</th><th>窗口</th></tr></thead>
+              <tbody>
+                <tr v-for="row in layerRows" :key="row.layer">
+                  <td class="mono">L{{ row.layer }}</td>
+                  <td>S{{ row.stage }}</td>
+                  <td>{{ row.attention === "linear" ? "linear" : "full" }}</td>
+                  <td>{{ row.ffn }}</td>
+                  <td>{{ row.window ?? "—" }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="sub" style="margin-top: 8px">
+            TP {{ selected.plan.parallel.tp }} · EP {{ selected.plan.parallel.ep }} · DCP {{ selected.plan.parallel.dcp }}；逐层类型来自模型 config。
+          </div>
         </div>
       </div>
     </template>

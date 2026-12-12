@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Reason, Scene } from "./types";
 import { reason } from "./types";
 
-const dtypeSchema = z.enum(["BF16", "FP16", "FP8", "MXFP4", "FP4", "W4A8", "W4A4", "INT8"]);
+const dtypeSchema = z.enum(["BF16", "FP16", "FP8", "MXFP8", "MXFP4", "FP4", "W4A8", "W4A4", "INT8"]);
 const positiveInt = z.number().int().positive().finite();
 const nonNegativeInt = z.number().int().nonnegative().finite();
 
@@ -12,6 +12,7 @@ const precisionSchema = z.object({
   q: dtypeSchema,
   kv: dtypeSchema,
   linear: dtypeSchema,
+  expert: dtypeSchema,
 });
 
 const parallelSchema = z.object({
@@ -38,6 +39,7 @@ const runtimeSchema = z.object({
   offloadTokens: nonNegativeInt.default(0),
   continuous: z.boolean().default(true),
   draftSteps: nonNegativeInt.default(0),
+  draftAcceptance: z.number().min(0).max(1).default(0),
 });
 
 const sloSchema = z.object({
@@ -122,7 +124,7 @@ const defaultScene = (): Scene => ({
   topologyId: "toy-topology-v1",
   mode: "theory",
   efficiencyId: null,
-  precision: { w: "BF16", a: "BF16", q: "BF16", kv: "BF16", linear: "BF16" },
+  precision: { w: "BF16", a: "BF16", q: "BF16", kv: "BF16", linear: "BF16", expert: "BF16" },
   parallel: { tp: 2, pp: 1, dp: 1, pcp: 1, dcp: 1, ep: 1 },
   workload: { prompt: 128, output: 16, batchPerReplica: 2, arrivalRps: 1 },
   runtime: {
@@ -133,6 +135,7 @@ const defaultScene = (): Scene => ({
     offloadTokens: 0,
     continuous: true,
     draftSteps: 0,
+    draftAcceptance: 0,
   },
   slo: { ttftP99Ms: 2000, itlP99Ms: 60, e2eP99Ms: null },
   pd: {
@@ -166,8 +169,8 @@ function nullableThreshold(value: unknown, fallback: number | null): number | nu
 
 /**
  * Accepts the v1 contract and the two earlier drafts:
- * - design spec shape: devices[], load{batch}, runtime{chunk,block,prefixHit,offload}
- * - dev manual shape: deviceId, workload{batchPerReplica}, runtime{blockTokens,...}
+ * - legacy shape: devices[], load{batch}, runtime{chunk,block,prefixHit,offload}
+ * - migration shape: deviceId, workload{batchPerReplica}, runtime{blockTokens,...}
  * Unknown future schema versions are rejected instead of guessed.
  */
 export function migrateScene(raw: unknown): Scene {
@@ -182,7 +185,14 @@ export function migrateScene(raw: unknown): Scene {
     ]);
   }
   if (version === 1) {
-    return source as unknown as Scene;
+    const precision = (source.precision ?? {}) as Record<string, unknown>;
+    return {
+      ...source,
+      precision: {
+        ...precision,
+        expert: precision.expert ?? precision.a ?? "BF16",
+      },
+    } as unknown as Scene;
   }
 
   const defaults = defaultScene();
@@ -219,6 +229,10 @@ export function migrateScene(raw: unknown): Scene {
       q: (precisionRaw.q as Scene["precision"]["q"]) ?? defaults.precision.q,
       kv: (precisionRaw.kv as Scene["precision"]["kv"]) ?? defaults.precision.kv,
       linear: (precisionRaw.linear as Scene["precision"]["linear"]) ?? defaults.precision.linear,
+      expert:
+        (precisionRaw.expert as Scene["precision"]["expert"]) ??
+        (precisionRaw.a as Scene["precision"]["expert"]) ??
+        defaults.precision.expert,
     },
     parallel: {
       tp: num(parallelRaw.tp, defaults.parallel.tp),
@@ -249,6 +263,10 @@ export function migrateScene(raw: unknown): Scene {
         typeof offload === "number" ? offload : offload === true ? prompt : defaults.runtime.offloadTokens,
       continuous: runtimeRaw.continuous !== false,
       draftSteps: num(runtimeRaw.draftSteps, defaults.runtime.draftSteps),
+      draftAcceptance: Math.min(
+        1,
+        Math.max(0, num(runtimeRaw.draftAcceptance, defaults.runtime.draftAcceptance)),
+      ),
     },
     slo: {
       ttftP99Ms: nullableThreshold(sloRaw.ttftP99Ms, defaults.slo.ttftP99Ms),

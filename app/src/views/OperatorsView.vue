@@ -19,9 +19,12 @@ const model = computed(() => getModel(scenario.snapshot.modelId));
 const device = computed(() => (selected.value ? getDevice(selected.value.deviceId) : undefined));
 
 const labels: Record<string, string> = {
+  tokenizer: "Tokenizer",
   embedding: "Embedding",
   norm: "Norm",
   qkv: "QKV",
+  q_proj: "Q 投影",
+  kv_proj: "KV 投影",
   mla_q_down: "MLA Q down",
   mla_q_up: "MLA Q up",
   mla_kv_down: "MLA KV down",
@@ -29,6 +32,7 @@ const labels: Record<string, string> = {
   attention: "Attention",
   attention_gqa: "GQA Attention",
   attn_gate: "Attention gate",
+  engram_lookup: "Engram lookup",
   linear_qkv: "Linear QKV",
   linear_attention: "Linear Attention (proxy)",
   attention_mla: "MLA Attention",

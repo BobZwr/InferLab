@@ -131,9 +131,11 @@ describe("edge cases", () => {
     expect(() => parseScene({ ...smoke, schemaVersion: 99 })).toThrow(SceneValidationError);
   });
 
-  it("MXFP4 32 elements + 1 B scale = 17 B", () => {
+  it("MXFP4/MXFP8 block scales are included", () => {
     expect(storageBytes(32, "MXFP4")).toBe(17);
     expect(storageBytes(32, "FP4")).toBe(16);
+    expect(storageBytes(32, "MXFP8")).toBe(33);
+    expect(storageBytes(32, "FP8")).toBe(32);
   });
 
   it("EPLB computes drop ratio and imbalance", () => {

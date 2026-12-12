@@ -64,7 +64,24 @@ export const EFFICIENCIES: Record<string, EfficiencyProfile> = {
 };
 
 const STORAGE_KEY = "llm-infer-estimator.efficiencies.v1";
-const BUILTIN = new Set(["theory-v1", "assumed-v1"]);
+const BUILTIN = new Set([
+  "theory-v1",
+  "assumed-v1",
+  "conservative-v1",
+  "balanced-v1",
+  "aggressive-v1",
+]);
+
+export function isBuiltinEfficiency(id: string): boolean {
+  return BUILTIN.has(id);
+}
+
+export function removeCustomEfficiency(id: string): boolean {
+  if (BUILTIN.has(id) || !EFFICIENCIES[id]) return false;
+  delete EFFICIENCIES[id];
+  saveCustomEfficiencies();
+  return true;
+}
 
 export function registerEfficiency(profile: EfficiencyProfile): void {
   EFFICIENCIES[profile.id] = profile;

@@ -25,6 +25,11 @@ function ringAllGather(p: number, bytes: number, startup: number, bw: number): n
   return (p - 1) * startup + ((p - 1) * bytes) / Math.max(1, p * bw);
 }
 
+function ringReduceScatter(p: number, bytes: number, startup: number, bw: number): number {
+  if (p <= 1) return 0;
+  return (p - 1) * startup + ((p - 1) * bytes) / Math.max(1, p * bw);
+}
+
 function allToAll(p: number, remoteBytes: number, startup: number, bw: number): number {
   if (p <= 1) return 0;
   return (p - 1) * startup + remoteBytes / Math.max(1, bw);
@@ -77,7 +82,7 @@ export function commCost(ctx: CostContext, params: CommParams): OpCost {
       if (params.algorithm === "allreduce") {
         const shard = bytes / perDomain;
         duration =
-          ringAllGather(perDomain, bytes, intraStartup, intraBw) +
+          ringReduceScatter(perDomain, bytes, intraStartup, intraBw) +
           ringAllReduce(domains.length, shard, inter.startup, interBw) +
           ringAllGather(perDomain, shard, intraStartup, intraBw);
         interBytes = shard * (domains.length - 1);

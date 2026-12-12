@@ -2,8 +2,15 @@
 import { computed, ref, watch } from "vue";
 import { useScenarioStore } from "../stores/scenario";
 import { useUiStore } from "../stores/ui";
-import type { DType, Scene } from "../schema/types";
-import { PENDING_MODELS, SCENARIO_PRESETS, buildPreset, createRealScene, getDevice } from "../catalog";
+import type { ModelPrecisionOption, Scene } from "../schema/types";
+import {
+  PENDING_MODELS,
+  SCENARIO_PRESETS,
+  buildPreset,
+  createRealScene,
+  getDevice,
+  precisionOptionsFor,
+} from "../catalog";
 import { resolvePrecision } from "../core/ir/shapes";
 
 const scenario = useScenarioStore();
@@ -14,9 +21,14 @@ const local = ref<Scene>(clone(scenario.draft));
 const error = ref("");
 const tab = ref<"model" | "parallel" | "runtime" | "pd">("model");
 const precisionNotes = ref<string[]>([]);
+const precisionId = ref("");
 
-function clone(value: Scene): Scene {
-  return JSON.parse(JSON.stringify(value)) as Scene;
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function samePrecision(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 watch(
@@ -25,6 +37,7 @@ watch(
     if (open) {
       local.value = clone(scenario.draft);
       error.value = "";
+      syncPrecisionId();
       refreshPrecision();
     }
   },
@@ -36,14 +49,50 @@ watch(
   { deep: true },
 );
 
-const dtypes: DType[] = ["BF16", "FP16", "FP8", "MXFP4", "FP4", "W4A8", "W4A4", "INT8"];
 const model = computed(() => scenario.models.find((item) => item.id === local.value.modelId));
+const precisionOptions = computed(() => precisionOptionsFor(model.value));
+const selectedPrecision = computed(() =>
+  precisionOptions.value.find((option) => option.id === precisionId.value),
+);
+
+function syncPrecisionId(): void {
+  const options = precisionOptions.value;
+  const match = options.find((option) => samePrecision(option.precision, local.value.precision));
+  if (match) {
+    precisionId.value = match.id;
+    return;
+  }
+  const first = options[0];
+  if (first) {
+    precisionId.value = first.id;
+    local.value.precision = clone(first.precision);
+  }
+}
+
+function applyPrecision(): void {
+  const option: ModelPrecisionOption | undefined = precisionOptions.value.find(
+    (item) => item.id === precisionId.value,
+  );
+  if (option) local.value.precision = clone(option.precision);
+}
+
+watch(
+  () => local.value.precision,
+  () => {
+    const match = precisionOptions.value.find((option) =>
+      samePrecision(option.precision, local.value.precision),
+    );
+    if (match) precisionId.value = match.id;
+  },
+  { deep: true },
+);
 
 watch(
   () => local.value.modelId,
   (id) => {
     const spec = scenario.models.find((item) => item.id === id);
     if (spec?.ffn === "dense" && local.value.parallel.ep > 1) local.value.parallel.ep = 1;
+    syncPrecisionId();
   },
 );
 const realModels = computed(() => scenario.models.filter((item) => item.support !== "synthetic"));
@@ -87,6 +136,8 @@ function refreshPrecision(): void {
 function usePreset(id: (typeof SCENARIO_PRESETS)[number]["id"]): void {
   local.value = buildPreset(id, createRealScene());
   tab.value = "model";
+  syncPrecisionId();
+  refreshPrecision();
 }
 
 function toggleDevice(id: string): void {
@@ -133,7 +184,7 @@ function resetUi(): void {
       <div class="drawer-head">
         <div>
           <h2>场景配置</h2>
-          <div class="sub">提交后生成新的冻结快照；旧结果标记为过期，不会自动回到原型公式。</div>
+          <div class="sub">提交后生成新的冻结快照；旧结果标记为过期，不会自动回到内置默认假设。</div>
         </div>
         <button class="ghost" @click="emit('close')">关闭</button>
       </div>
@@ -157,7 +208,7 @@ function resetUi(): void {
           </button>
         </div>
         <div class="sub" style="margin: 6px 0 14px">
-          V4.1 的压缩注意力、DSA indexer、Engram、hc_mult 与视觉塔未实现；预置按 MLA-like 代理，状态 partial。
+          V4.1 的 DSA/CSA indexer、hc_mult 与视觉塔未进入主账；Engram 按 Host DDR proxy 计，预置仍为 MLA-like 代理，状态 partial。
         </div>
         <div class="section-title">模型与设备</div>
         <div class="form-grid">
@@ -243,14 +294,20 @@ function resetUi(): void {
           </div>
         </div>
 
-        <div class="section-title">精度</div>
-        <div class="form-grid">
-          <label class="field" v-for="key in (['w', 'a', 'q', 'kv', 'linear'] as const)" :key="key">
-            {{ key }}
-            <select v-model="local.precision[key]">
-              <option v-for="dtype in dtypes" :key="dtype" :value="dtype">{{ dtype }}</option>
-            </select>
-          </label>
+        <div class="section-title">精度（模型 config）</div>
+        <div class="sub" style="margin: -4px 0 10px">
+          只列出 config 声明的精度方案，不再允许自由组合；expert 只作用于 routed experts。
+        </div>
+        <label class="field">
+          精度方案
+          <select v-model="precisionId" @change="applyPrecision">
+            <option v-for="option in precisionOptions" :key="option.id" :value="option.id">
+              {{ option.label }}
+            </option>
+          </select>
+        </label>
+        <div v-if="selectedPrecision" class="notice" style="margin-top: 10px">
+          {{ selectedPrecision.description }}
         </div>
         <div class="notice" style="margin-top: 10px">
           {{ precisionNotes.join("；") }}
@@ -312,6 +369,16 @@ function resetUi(): void {
           <label class="field">
             投机草稿步数
             <input v-model.number="local.runtime.draftSteps" type="number" min="0" step="1" />
+          </label>
+          <label class="field">
+            草稿接受率（0–1）
+            <input
+              v-model.number="local.runtime.draftAcceptance"
+              type="number"
+              min="0"
+              max="1"
+              step="0.05"
+            />
           </label>
           <label class="field full">
             <span><input v-model="local.runtime.continuous" type="checkbox" /> 连续批处理</span>

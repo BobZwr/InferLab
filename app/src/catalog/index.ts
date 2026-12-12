@@ -1,14 +1,19 @@
-import type { Scene } from "../schema/types";
+import { type Reason, type Scene, reason } from "../schema/types";
 import { createDefaultScene } from "../schema/scene";
 import { DEVICES, getDevice, listDevices } from "./devices";
 import { MODELS, getModel, listModels } from "./models";
 export { PENDING_MODELS } from "./models";
 import { TOPOLOGIES, getTopology, listTopologies } from "./topologies";
 import { EFFICIENCIES, getEfficiency } from "./profiles";
+import { BF16_PRECISION, precisionOptionsFor } from "./precisions";
 export { SCENARIO_PRESETS, buildPreset } from "./presets";
+export { precisionOptionsFor } from "./precisions";
 
 export { DEVICES, MODELS, TOPOLOGIES, EFFICIENCIES };
 export { getDevice, getModel, getTopology, getEfficiency, listDevices, listModels, listTopologies };
+
+const DEFAULT_PRECISION =
+  precisionOptionsFor(MODELS["deepseek-v4.1-flash"])[0]?.precision ?? BF16_PRECISION;
 
 export function createSmokeScene(): Scene {
   return createDefaultScene();
@@ -22,7 +27,7 @@ export function createRealScene(): Scene {
     topologyId: "nvidia-cluster-1024",
     mode: "expected",
     efficiencyId: "assumed-v1",
-    precision: { w: "BF16", a: "BF16", q: "BF16", kv: "BF16", linear: "BF16" },
+    precision: { ...DEFAULT_PRECISION },
     parallel: { tp: 8, pp: 1, dp: 4, pcp: 1, dcp: 1, ep: 32 },
     workload: { prompt: 2048, output: 256, batchPerReplica: 1, arrivalRps: 0.1 },
     runtime: {
@@ -33,6 +38,7 @@ export function createRealScene(): Scene {
       offloadTokens: 0,
       continuous: true,
       draftSteps: 0,
+      draftAcceptance: 0,
     },
     slo: { ttftP99Ms: 10_000, itlP99Ms: 80, e2eP99Ms: null },
     pd: {
@@ -56,7 +62,7 @@ export function createUiScene(): Scene {
     topologyId: "demo-cluster-v1",
     mode: "expected",
     efficiencyId: "assumed-v1",
-    precision: { w: "BF16", a: "BF16", q: "BF16", kv: "BF16", linear: "BF16" },
+    precision: { w: "BF16", a: "BF16", q: "BF16", kv: "BF16", linear: "BF16", expert: "BF16" },
     parallel: { tp: 2, pp: 1, dp: 1, pcp: 1, dcp: 1, ep: 2 },
     workload: { prompt: 2048, output: 128, batchPerReplica: 4, arrivalRps: 2 },
     runtime: {
@@ -67,6 +73,7 @@ export function createUiScene(): Scene {
       offloadTokens: 0,
       continuous: true,
       draftSteps: 0,
+      draftAcceptance: 0,
     },
     slo: { ttftP99Ms: 5000, itlP99Ms: 60, e2eP99Ms: null },
     pd: {
@@ -90,6 +97,47 @@ export interface CatalogAsset {
   support: string;
   source: string;
   notes: string[];
+}
+
+export function validateSceneCatalog(scene: Scene): Reason[] {
+  const reasons: Reason[] = [];
+  const model = getModel(scene.modelId);
+  if (!model) {
+    reasons.push(reason("E_MODEL_NOT_FOUND", "modelId", `模型 ${scene.modelId} 不在目录中`));
+  }
+  const topology = getTopology(scene.topologyId);
+  if (!topology) {
+    reasons.push(reason("E_TOPOLOGY_NOT_FOUND", "topologyId", `拓扑 ${scene.topologyId} 不在目录中`));
+  }
+  for (const id of scene.devices) {
+    if (!getDevice(id)) {
+      reasons.push(reason("E_DEVICE_NOT_FOUND", "devices", `设备 ${id} 不在目录中`));
+    }
+  }
+  if (!scene.devices.includes(scene.pd.pDeviceId)) {
+    reasons.push(
+      reason("E_PD_DEVICE_NOT_SELECTED", "pd.pDeviceId", `P 设备 ${scene.pd.pDeviceId} 未包含在 devices 中`),
+    );
+  }
+  if (!scene.devices.includes(scene.pd.dDeviceId)) {
+    reasons.push(
+      reason("E_PD_DEVICE_NOT_SELECTED", "pd.dDeviceId", `D 设备 ${scene.pd.dDeviceId} 未包含在 devices 中`),
+    );
+  }
+  if (model?.maxContext) {
+    const requested =
+      scene.runtime.prefixTokens + scene.workload.prompt + scene.workload.output;
+    if (requested > model.maxContext) {
+      reasons.push(
+        reason(
+          "E_CONTEXT_EXCEEDS_MODEL",
+          "workload",
+          `prefix+prompt+output=${requested} 超过模型上下文 ${model.maxContext}`,
+        ),
+      );
+    }
+  }
+  return reasons;
 }
 
 export function catalogAssets(): CatalogAsset[] {

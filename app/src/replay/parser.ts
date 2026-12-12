@@ -39,9 +39,15 @@ function normalizeRow(
   line: number,
   index: number,
 ): { request: RequestRecord | null; issue: ParseIssue | null } {
-  const arrivalMs = asNumber(raw.arrivalMs ?? raw.arrival ?? raw.arrivalTime);
-  const inputTokens = asNumber(raw.inputTokens ?? raw.promptTokens ?? raw.input);
-  const outputTokens = asNumber(raw.outputTokens ?? raw.completionTokens ?? raw.output);
+  const arrivalMs = asNumber(
+    raw.arrivalMs ?? raw.arrival ?? raw.arrivalTime ?? raw.arrival_time ?? raw.timestamp,
+  );
+  const inputTokens = asNumber(
+    raw.inputTokens ?? raw.promptTokens ?? raw.input_tokens ?? raw.input_len ?? raw.input,
+  );
+  const outputTokens = asNumber(
+    raw.outputTokens ?? raw.completionTokens ?? raw.output_tokens ?? raw.output_len ?? raw.output,
+  );
   if (arrivalMs === null || arrivalMs < 0 || arrivalMs > 1e12) {
     return { request: null, issue: { line, message: `arrivalMs 非法: ${String(raw.arrivalMs)}` } };
   }
@@ -175,10 +181,96 @@ function finalize(
   return { requests: sorted, format, issues, warnings, synthetic };
 }
 
+function parseAgentX(text: string, options: ParseOptions): ParseResult {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch (error) {
+    throw new EstimatorError(ErrorCodes.traceParse, "trace.agentx", `AgentX JSON 解析失败: ${String(error)}`);
+  }
+  const root = data as Record<string, unknown>;
+  const rows = Array.isArray(data)
+    ? data
+    : Array.isArray(root.requests)
+      ? root.requests
+      : Array.isArray(root.traces)
+        ? root.traces
+        : Array.isArray(root.data)
+          ? root.data
+          : null;
+  if (!rows) {
+    throw new EstimatorError(
+      ErrorCodes.traceParse,
+      "trace.agentx",
+      "AgentX 需要 requests/traces/data 数组，或顶层数组",
+    );
+  }
+  const issues: ParseIssue[] = [];
+  const requests: RequestRecord[] = [];
+  rows.forEach((row, index) => {
+    if (Array.isArray(row)) {
+      const arrivalMs = asNumber(row[0]);
+      const inputTokens = asNumber(row[1]);
+      const outputTokens = asNumber(row[2]);
+      if (arrivalMs === null || inputTokens === null || outputTokens === null) {
+        issues.push({ line: index + 1, message: "紧凑数组需要 [arrivalMs, inputTokens, outputTokens]" });
+        return;
+      }
+      requests.push({
+        id: asString(row[3]) ?? `r${index + 1}`,
+        arrivalMs,
+        inputTokens,
+        outputTokens,
+        prefixId: asString(row[4]),
+        line: index + 1,
+      });
+      return;
+    }
+    if (typeof row !== "object" || row === null) {
+      issues.push({ line: index + 1, message: "AgentX 行不是对象或数组" });
+      return;
+    }
+    const { request, issue } = normalizeRow(row as Record<string, unknown>, index + 1, index);
+    if (request) requests.push(request);
+    if (issue) issues.push(issue);
+  });
+  return finalize(requests, issues, "agentx", options);
+}
+
+function isAgentXObject(text: string): boolean {
+  if (!text.startsWith("{")) return false;
+  try {
+    const value = JSON.parse(text) as Record<string, unknown>;
+    return (
+      Array.isArray(value.requests) ||
+      Array.isArray(value.traces) ||
+      Array.isArray(value.data)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isAgentXCompactArray(text: string): boolean {
+  if (!text.startsWith("[")) return false;
+  try {
+    const value = JSON.parse(text) as unknown;
+    return Array.isArray(value) && value.length > 0 && Array.isArray(value[0]);
+  } catch {
+    return false;
+  }
+}
+
 export function parseRequests(text: string, options: ParseOptions = {}): ParseResult {
   const clean = text.replace(/^\uFEFF/, "").trim();
   if (!clean) throw new EstimatorError(ErrorCodes.traceEmpty, "trace", "文件为空");
   const format = options.format ?? "auto";
+  if (
+    format === "agentx" ||
+    (format === "auto" && (isAgentXObject(clean) || isAgentXCompactArray(clean)))
+  ) {
+    return parseAgentX(clean, options);
+  }
   if (format === "json" || (format === "auto" && clean.startsWith("["))) {
     return parseJson(clean, options);
   }

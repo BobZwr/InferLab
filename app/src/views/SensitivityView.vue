@@ -3,7 +3,7 @@ import { computed, ref, watch } from "vue";
 import { useScenarioStore } from "../stores/scenario";
 import { useRunStore } from "../stores/run";
 import { useUiStore } from "../stores/ui";
-import { getModel } from "../catalog";
+import { getModel, precisionOptionsFor } from "../catalog";
 import { eplbScan, type EplbRow } from "../search/eplb";
 import ChartFrame from "../components/ChartFrame.vue";
 import SvgPlot, { type PlotSeries } from "../components/SvgPlot.vue";
@@ -29,6 +29,12 @@ watch(
 
 const rows = computed(() => run.sensitivityRows);
 const model = computed(() => getModel(scenario.snapshot.modelId));
+const precisionOptions = computed(() => precisionOptionsFor(model.value));
+const showPrecisionTab = computed(() => precisionOptions.value.length > 1);
+
+watch(showPrecisionTab, (show) => {
+  if (!show && tab.value === "precision") tab.value = "hardware";
+});
 
 const xLabel = computed(() => {
   if (tab.value === "sequence") return "prompt tokens";
@@ -274,7 +280,7 @@ function runTab(): void {
       <button :class="{ on: tab === 'sequence' }" @click="tab = 'sequence'">序列长度</button>
       <button :class="{ on: tab === 'ep' }" @click="tab = 'ep'">EP 规模</button>
       <button :class="{ on: tab === 'batch' }" @click="tab = 'batch'">Batch</button>
-      <button :class="{ on: tab === 'precision' }" @click="tab = 'precision'">精度</button>
+      <button v-if="showPrecisionTab" :class="{ on: tab === 'precision' }" @click="tab = 'precision'">精度</button>
       <button :class="{ on: tab === 'eplb' }" @click="tab = 'eplb'">EPLB</button>
     </div>
 

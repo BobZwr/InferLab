@@ -1,5 +1,10 @@
 import type { OpCost } from "../../schema/types";
-import { peakFor, storageBytes, conversionWork } from "../ir/shapes";
+import {
+  peakFor,
+  storageBytes,
+  roleConversionWork,
+  type ResolvedRole,
+} from "../ir/shapes";
 import { type CostContext, effectiveRates, finishOp } from "./common";
 
 export interface GemmParams {
@@ -12,6 +17,9 @@ export interface GemmParams {
   sourceIds?: string[];
   calls?: number;
   assumptions?: string[];
+  /** Override weight/activation precision for this GEMM (e.g. routed experts). */
+  weight?: ResolvedRole;
+  activation?: ResolvedRole;
 }
 
 interface GemmCandidate {
@@ -56,13 +64,15 @@ export function gemmCost(ctx: CostContext, params: GemmParams): OpCost {
   const M = params.M;
   const N = params.N;
   const K = params.K;
+  const weightRole = params.weight ?? precision.weight;
+  const activationRole = params.activation ?? precision.activation;
   if (G <= 0 || M <= 0 || N <= 0 || K <= 0) {
     return finishOp(ctx, {
       id: params.id,
       kind: params.kind ?? "gemm",
       opClass: "gemm",
       shape: { M, N, K, G },
-      dtype: precision.activation.compute,
+      dtype: activationRole.compute,
       unit: "FLOP",
       formulaId: "gemm.empty",
       inputs: { M, N, K, G },
@@ -71,18 +81,18 @@ export function gemmCost(ctx: CostContext, params: GemmParams): OpCost {
     });
   }
 
-  const computeDtype = precision.activation.compute;
+  const computeDtype = activationRole.compute;
   const peak = peakFor(device, computeDtype);
   const weightElements = G * K * N;
   const actElementsIn = G * M * K;
   const outElements = G * M * N;
-  const aBytes = storageBytes(actElementsIn, precision.activation.storage);
-  const wBytes = storageBytes(weightElements, precision.weight.storage);
-  const cBytes = storageBytes(outElements, precision.activation.storage);
+  const aBytes = storageBytes(actElementsIn, activationRole.storage);
+  const wBytes = storageBytes(weightElements, weightRole.storage);
+  const cBytes = storageBytes(outElements, activationRole.storage);
   const actBytesIn = aBytes / actElementsIn;
   const actBytesOut = cBytes / outElements;
   const weightBytes = wBytes / weightElements;
-  const conversion = conversionWork(weightElements, precision);
+  const conversion = roleConversionWork(weightElements, weightRole, activationRole);
   const conversionComputeS =
     conversion.flops / Math.max(1, device.vectorFlops * rates.vector);
   const conversionHbmBytes = conversion.bytes;
@@ -90,17 +100,21 @@ export function gemmCost(ctx: CostContext, params: GemmParams): OpCost {
 
   let best: GemmCandidate | null = null;
   for (const tile of tileCandidates(device.tile.m, device.tile.n, device.tile.k)) {
-    const splitCandidates = ctx.mode === "theory" ? [1] : divisorsForSplitK(K, tile.k);
+    const baseTiles = G * Math.ceil(M / tile.m) * Math.ceil(N / tile.n);
+    const splitEligible = baseTiles < device.units && M < tile.m;
+    const splitCandidates = splitEligible ? divisorsForSplitK(K, tile.k) : [1];
     for (const s of splitCandidates) {
-      const tiles = G * Math.ceil(M / tile.m) * Math.ceil(N / tile.n) * s;
+      const tiles = baseTiles * s;
       const waves = Math.ceil(tiles / device.units);
       const etaWave = tiles / Math.max(1, waves * device.units);
       const etaPad =
         (M * N) /
         Math.max(1, Math.ceil(M / tile.m) * tile.m * Math.ceil(N / tile.n) * tile.n);
-      const etaK =
-        (K / Math.max(1, s * Math.ceil(K / (s * tile.k)) * tile.k)) *
-        (K / (K + s * 0));
+      const etaKPad =
+        K / Math.max(1, s * Math.ceil(K / (s * tile.k)) * tile.k);
+      // Four-stage K pipeline proxy: shallow K cannot fill the pipeline.
+      const etaKFill = Math.min(1, K / Math.max(1, tile.k * 4));
+      const etaK = etaKPad * etaKFill;
       const effectivePeak = peak * rates.compute * etaWave * etaPad * etaK;
       const computeS = flops / Math.max(1, effectivePeak) + conversionComputeS;
       const splitIO = 2 * G * M * N * actBytesOut * (s - 1);
@@ -110,10 +124,9 @@ export function gemmCost(ctx: CostContext, params: GemmParams): OpCost {
       const weightHbmExtra = wBytes * Math.max(0, weightPasses - 1) * (1 - l2ResidentFraction);
       const hbmBytes = aBytes + wBytes + cBytes + splitIO + conversionHbmBytes + weightHbmExtra;
       const l2Bytes =
-        G *
-          (actElementsIn * actBytesIn * Math.ceil(N / tile.n) +
-            weightElements * weightBytes * weightPasses * l2ResidentFraction +
-            outElements * actBytesOut) +
+        actElementsIn * actBytesIn * Math.ceil(N / tile.n) +
+        weightElements * weightBytes * weightPasses * l2ResidentFraction +
+        outElements * actBytesOut +
         splitIO;
       const hbmS = hbmBytes / Math.max(1, device.hbmBw * rates.hbm);
       const l2S = l2Bytes / Math.max(1, device.l2Bw * rates.l2);
@@ -147,7 +160,7 @@ export function gemmCost(ctx: CostContext, params: GemmParams): OpCost {
     kind: params.kind ?? "gemm",
     opClass: "gemm",
     shape: { M, N, K, G },
-    dtype: `${precision.activation.storage}/${precision.weight.storage}->${computeDtype}`,
+    dtype: `${activationRole.storage}/${weightRole.storage}->${computeDtype}`,
     unit: "FLOP",
     calls: params.calls ?? 1,
     flops,
@@ -184,7 +197,7 @@ export function gemmCost(ctx: CostContext, params: GemmParams): OpCost {
     },
     assumptions: [
       "dispatch/tail 未校准，按 0 计",
-      "Kfill=0",
+      "K 流水填充按 4 级 proxy 计；未用实测校准",
       "量化 scale 已含在 storageBytes，不重复计入 metadata",
       "split-K>1 的部分和往返计入 splitIO，归约不再重复计时",
       "L2 容量不足以常驻全部权重时，缺失部分按每 M tile 重读 HBM 计",

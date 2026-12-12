@@ -163,20 +163,22 @@ test("switches model and hardware from the chart data-source bar", async ({ page
   await expect(page.locator(".workspace-bar summary")).toContainText("硬件 4/");
 });
 
-test("applies the DeepSeek FP4 preset and exposes Qwen3.5 models", async ({ page }) => {
+test("applies the DeepSeek official preset and exposes Qwen3.5 models", async ({ page }) => {
   await page.goto(offlineUrl);
   await expect(page.locator(".status-pill")).toContainText("已完成", { timeout: 25_000 });
   const model = page.getByLabel("图表模型");
+  const precision = page.getByLabel("图表精度");
   const labels = await model.locator("option").allTextContents();
   expect(labels).toEqual(
     expect.arrayContaining(["Qwen3.5-27B", "Qwen3.5-35B-A3B", "Qwen3.5-397B-A17B"]),
   );
+  expect(await precision.locator("option").allTextContents()).toEqual(["官方原生 FP8/FP4"]);
 
   await page.locator("details.menu summary").click();
-  await page.getByRole("button", { name: "V4.1-Flash · FP4" }).click();
+  await page.getByRole("button", { name: "V4.1-Flash · 官方原生 FP8/FP4" }).click();
   await expect(page.locator(".status-pill")).toContainText("已完成", { timeout: 30_000 });
   await expect(model).toHaveValue("deepseek-v4.1-flash");
-  await expect(page.getByLabel("图表精度")).toHaveValue("mxfp4");
+  await expect(precision).toHaveValue("official-fp8-fp4");
 });
 
 test("imports trace and measured files offline", async ({ page }) => {

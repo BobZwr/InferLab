@@ -1,6 +1,6 @@
 import type { Candidate, DeviceSpec, Scene, TopologySpec } from "../schema/types";
 import { hashObject } from "../schema/hash";
-import { getDevice, getTopology } from "../catalog";
+import { getDevice, getModel, getTopology, precisionOptionsFor } from "../catalog";
 import { estimateCandidate } from "../core/engine";
 
 export type SensitivityMetric = "compute" | "vector" | "hbm" | "l2" | "capacity" | "comm";
@@ -149,29 +149,21 @@ export function precisionSensitivity(
   scene: Scene,
   deviceId: string,
 ): SensitivityRow[] {
-  const variants = [
-    { label: "BF16 / BF16", precision: { w: "BF16", a: "BF16", q: "BF16", kv: "BF16", linear: "BF16" } },
-    { label: "FP16 / FP16", precision: { w: "FP16", a: "FP16", q: "FP16", kv: "FP16", linear: "FP16" } },
-    { label: "FP8 / FP8", precision: { w: "FP8", a: "FP8", q: "BF16", kv: "FP8", linear: "BF16" } },
-    { label: "W4A8", precision: { w: "W4A8", a: "FP8", q: "BF16", kv: "FP8", linear: "BF16" } },
-    { label: "MXFP4", precision: { w: "MXFP4", a: "MXFP4", q: "BF16", kv: "FP8", linear: "BF16" } },
-    { label: "W4A4", precision: { w: "W4A4", a: "FP4", q: "BF16", kv: "FP8", linear: "BF16" } },
-    { label: "KV FP8", precision: { w: "BF16", a: "BF16", q: "BF16", kv: "FP8", linear: "BF16" } },
-  ] as const;
-  return variants.map((variant, index) => {
+  const options = precisionOptionsFor(getModel(scene.modelId));
+  return options.map((option, index) => {
     const cloned: Scene = {
       ...scene,
-      precision: { ...variant.precision },
+      precision: { ...option.precision },
     };
     const candidate = estimateCandidate({
       scene: cloned,
       deviceId,
-      sceneHash: hashObject({ scene, variant: variant.label, deviceId }),
+      sceneHash: hashObject({ scene, variant: option.id, deviceId }),
     });
     return {
-      id: `precision-${index}`,
+      id: `precision-${option.id}`,
       metric: "precision",
-      label: variant.label,
+      label: option.label,
       x: index + 1,
       candidate,
     };

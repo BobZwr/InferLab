@@ -24,6 +24,7 @@ const step = ref(8);
 const firstToken = ref<"P" | "D">(scenario.snapshot.runtime.firstToken);
 const arrivalRps = ref(scenario.snapshot.workload.arrivalRps);
 const maxResults = ref(40);
+const deepSearch = ref(false);
 const selectedIndex = ref(0);
 const plans = ref<PdCandidate[]>([]);
 
@@ -151,8 +152,9 @@ function runPd(): void {
     },
   };
   run.startPd(scene, {
-    pCandidates: pCandidates.length ? pCandidates : undefined,
-    dCandidates: dCandidates.length ? dCandidates : undefined,
+    pCandidates: deepSearch.value || !pCandidates.length ? undefined : pCandidates,
+    dCandidates: deepSearch.value || !dCandidates.length ? undefined : dCandidates,
+    deepSearch: deepSearch.value,
     budget: budget.value,
     step: step.value,
     linkGBs: linkGBs.value,
@@ -243,6 +245,9 @@ const dDeviceSpec = computed(() => getDevice(dDevice.value));
             <option value="P">P（D 服务 O−1）</option>
             <option value="D">D（交接+首步进 TTFT）</option>
           </select>
+        </label>
+        <label class="field full">
+          <span><input v-model="deepSearch" type="checkbox" /> P/D 两侧独立重扫 TP/PP/DP/PCP/DCP/EP/Batch（较慢）</span>
         </label>
         <label class="field">
           目标到达 req/s

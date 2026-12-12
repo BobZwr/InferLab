@@ -1,6 +1,6 @@
 # LLM Inference Estimator（应用包）
 
-设计说明、契约、架构、验证命令与限制见仓库根目录 [README.md](../README.md) 和 [docs/CONTRACT.md](../docs/CONTRACT.md)。
+架构、验证命令与限制见仓库根目录 [README.md](../README.md)。
 
 ```bash
 npm install

@@ -38,6 +38,7 @@ export interface RunOptions {
   arrivalRps?: number;
   firstToken?: "P" | "D";
   maxResults?: number;
+  deepSearch?: boolean;
   requests?: RequestRecord[];
   replayPlan?: ReplayPlan;
   replayOptions?: ReplayOptions;
@@ -66,6 +67,7 @@ export interface PartialReply {
   done: number;
   total: number | null;
   rows: Candidate[];
+  sensitivity?: SensitivityRow[];
 }
 
 export interface DoneReply {

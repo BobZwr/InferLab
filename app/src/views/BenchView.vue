@@ -4,10 +4,12 @@ import { useScenarioStore } from "../stores/scenario";
 import { useRunStore } from "../stores/run";
 import { useUiStore } from "../stores/ui";
 import { getDevice } from "../catalog";
+import { estimateCandidate } from "../core/engine";
 import { compareMeasured, demoBenchmarkRows, parseBenchmarkText } from "../compare/measured";
 import { precisionMatrix, matrixStats, PRECISIONS, type MatrixStatus } from "../compare/matrix";
 import CostTable, { type Column } from "../components/CostTable.vue";
 import { fmtNumber, fmtUs } from "../ui/format";
+import type { BenchmarkRow, OpCost } from "../schema/types";
 
 const scenario = useScenarioStore();
 const run = useRunStore();
@@ -27,22 +29,45 @@ watch(
   { immediate: true },
 );
 
+const theoryCandidate = computed(() => {
+  if (!selected.value) return null;
+  try {
+    return estimateCandidate({
+      scene: { ...scenario.snapshot, mode: "theory", efficiencyId: null },
+      deviceId: selected.value.deviceId,
+      parallel: selected.value.plan.parallel,
+      batchPerReplica: selected.value.plan.batchPerReplica,
+    });
+  } catch {
+    return null;
+  }
+});
+
+function findOp(ops: OpCost[], row: BenchmarkRow): OpCost | null {
+  const shapeOf = (item: OpCost) =>
+    Object.entries(item.shape)
+      .filter(([, value]) => Number.isFinite(value) && value !== 0)
+      .map(([key, value]) => `${key}=${value}`)
+      .join(" ");
+  return (
+    ops.find(
+      (item) =>
+        (item.kind === row.opId || item.id === row.opId) && shapeOf(item) === row.shape,
+    ) ??
+    ops.find((item) => item.kind === row.opId || item.id === row.opId) ??
+    null
+  );
+}
+
 const comparisons = computed(() =>
   run.measuredRows.map((row) => {
-    const ops = selected.value?.opCosts ?? [];
-    const shapeOf = (item: (typeof ops)[number]) =>
-      Object.entries(item.shape)
-        .filter(([, value]) => Number.isFinite(value) && value !== 0)
-        .map(([key, value]) => `${key}=${value}`)
-        .join(" ");
-    const op =
-      ops.find(
-        (item) =>
-          (item.kind === row.opId || item.id === row.opId) && shapeOf(item) === row.shape,
-      ) ??
-      ops.find((item) => item.kind === row.opId || item.id === row.opId) ??
-      null;
-    return compareMeasured(row, op ? op.durationS * 1e6 : null, op ? op.durationS * 1e6 : null);
+    const op = findOp(selected.value?.opCosts ?? [], row);
+    const theory = findOp(theoryCandidate.value?.opCosts ?? [], row);
+    return compareMeasured(
+      row,
+      op ? op.durationS * 1e6 : null,
+      theory ? theory.durationS * 1e6 : null,
+    );
   }),
 );
 
@@ -55,6 +80,7 @@ const rows = computed(() =>
     deviceUs: item.row.deviceUs,
     eagerUs: item.row.eagerUs,
     predictedUs: item.predictedUs,
+    theoryUs: item.theoryUs,
     error: item.errorRatio,
     attainment: item.attainment,
     audit: item.audit,
@@ -69,6 +95,7 @@ const columns: Column[] = [
   { key: "deviceUs", label: "device µs", align: "right", format: (row) => fmtNumber(row.deviceUs as number, 2) },
   { key: "eagerUs", label: "eager µs", align: "right", format: (row) => fmtNumber(row.eagerUs as number, 2) },
   { key: "predictedUs", label: "预测 µs", align: "right", format: (row) => fmtNumber(row.predictedUs as number, 2) },
+  { key: "theoryUs", label: "理论 µs", align: "right", format: (row) => fmtNumber(row.theoryUs as number, 2) },
   { key: "error", label: "有符号误差", align: "right", format: (row) => (row.error === null ? "—" : `${((row.error as number) * 100).toFixed(1)}%`) },
   { key: "attainment", label: "达成率", align: "right", format: (row) => (row.attainment === null ? "—" : `${((row.attainment as number) * 100).toFixed(0)}%`) },
   { key: "audit", label: "审计", format: (row) => (row.audit ? "是" : "—") },
@@ -77,10 +104,21 @@ const columns: Column[] = [
 
 const matrixRows = computed(() => (device.value ? precisionMatrix(device.value) : []));
 const matrixStatsValue = computed(() => matrixStats(matrixRows.value));
+const measuredCounts = computed(() => {
+  const counts = new Map<string, number>();
+  for (const row of run.measuredRows) {
+    counts.set(row.opId, (counts.get(row.opId) ?? 0) + 1);
+  }
+  return counts;
+});
+function measuredCount(name: string): number {
+  return measuredCounts.value.get(name) ?? 0;
+}
 const matrixTableRows = computed(() =>
   matrixRows.value.map((row) => {
     const record: Record<string, string> = {
       operator: `${row.operator.family} / ${row.operator.name}`,
+      samples: String(measuredCount(row.operator.name)),
     };
     for (const cell of row.cells) record[cell.precision] = cell.status;
     return record;
@@ -222,12 +260,14 @@ function clearRows(): void {
           <thead>
             <tr>
               <th>算子</th>
+              <th>实测样本</th>
               <th v-for="precision in PRECISIONS" :key="precision">{{ precision }}</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="(row, index) in matrixTableRows" :key="index">
               <td>{{ row.operator }}</td>
+              <td>{{ row.samples }}</td>
               <td v-for="precision in PRECISIONS" :key="precision">
                 <span :class="cellClass(row[precision])">{{ row[precision] }}</span>
               </td>
@@ -236,7 +276,7 @@ function clearRows(): void {
         </table>
       </div>
       <div class="sub" style="margin-top: 10px">
-        正式 67 项清单待基准脚本核验；矩阵只声明支持程度，不宣称已实测覆盖。950PR/950DT 实测列需真实日志。
+        矩阵只声明支持程度；实测样本列按导入文件的 opId 计数，不把非实测状态伪装成 measured。950PR/950DT 独立实测列仍需按设备日志接入。
       </div>
     </div>
 

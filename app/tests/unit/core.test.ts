@@ -5,9 +5,10 @@ import { parseScene } from "../../src/schema/scene";
 import { estimateCandidate } from "../../src/core/engine";
 import { estimateMemory } from "../../src/core/schedule/memory";
 import { buildPlacement } from "../../src/core/placement/ranks";
-import { resolvePrecision } from "../../src/core/ir/shapes";
+import { resolvePrecision, storageBytes } from "../../src/core/ir/shapes";
 import { getDevice, getModel, getTopology } from "../../src/catalog";
 import { gemmCost } from "../../src/core/cost/gemm";
+import { attentionCost } from "../../src/core/cost/attention";
 import { EFFICIENCIES } from "../../src/catalog/profiles";
 
 describe("hash", () => {
@@ -70,6 +71,77 @@ describe("smoke scene", () => {
     expect(Number((op.flops / op.hbmBytes).toFixed(2))).toBe(42.67);
     expect(op.computeS).toBeCloseTo(4194304 / 10e12, 12);
     expect(op.durationS).toBeCloseTo(1.5e-6 + 4194304 / 10e12, 12);
+  });
+
+  it("does not double-count the group factor in grouped GEMM L2 traffic", () => {
+    const ctx = {
+      device,
+      topology,
+      precision,
+      efficiency: EFFICIENCIES["theory-v1"],
+      mode: "theory" as const,
+      phase: "P" as const,
+      rank: 0,
+      layer: 0,
+    };
+    const one = gemmCost(ctx, { id: "g1", M: 32, N: 1024, K: 128, G: 1 });
+    const two = gemmCost(ctx, { id: "g2", M: 32, N: 1024, K: 128, G: 2 });
+    expect(two.l2Bytes).toBeCloseTo(one.l2Bytes * 2, 6);
+  });
+
+  it("charges unique KV bytes once in attention HBM traffic", () => {
+    const ctx = {
+      device,
+      topology,
+      precision,
+      efficiency: EFFICIENCIES["theory-v1"],
+      mode: "theory" as const,
+      phase: "P" as const,
+      rank: 0,
+      layer: 0,
+    };
+    const Lq = 256;
+    const Lkv = 256;
+    const Hq = 4;
+    const Hkv = 1;
+    const dq = 16;
+    const dv = 16;
+    const op = attentionCost(ctx, {
+      id: "attn",
+      A: 256 * 256 / 2,
+      Lq,
+      Lkv,
+      Hq,
+      Hkv,
+      dq,
+      dv,
+      batch: 1,
+    });
+    const qBytes = storageBytes(Lq * Hq * dq, precision.activation.storage);
+    const kvBytes = storageBytes(Lkv * Hkv * (dq + dv), precision.kv.storage);
+    const outBytes = storageBytes(Lq * Hq * dv, precision.activation.storage);
+    expect(op.hbmBytes).toBe(qBytes + kvBytes + outBytes);
+  });
+
+  it("applies speculative acceptance and KV offload as runtime proxies", () => {
+    const base = parseScene(smoke);
+    const baseCandidate = estimateCandidate({ scene: base, deviceId: "toy-chip-v1" });
+    const speculative = estimateCandidate({
+      scene: {
+        ...base,
+        runtime: { ...base.runtime, draftSteps: 4, draftAcceptance: 0.5 },
+      },
+      deviceId: "toy-chip-v1",
+    });
+    expect(speculative.tpotS!).toBeLessThan(baseCandidate.tpotS!);
+    expect(speculative.outputTps!).toBeGreaterThan(baseCandidate.outputTps!);
+
+    const offloaded = estimateCandidate({
+      scene: { ...base, runtime: { ...base.runtime, offloadTokens: 64 } },
+      deviceId: "toy-chip-v1",
+    });
+    expect(offloaded.peakBytes!).toBeLessThanOrEqual(baseCandidate.peakBytes!);
+    expect(offloaded.tpotS!).toBeGreaterThanOrEqual(baseCandidate.tpotS!);
   });
 
   it("produces an estimate for the smoke scene", () => {

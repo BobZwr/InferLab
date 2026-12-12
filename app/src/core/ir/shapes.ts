@@ -5,6 +5,7 @@ const DTYPE_BITS: Record<DType, number> = {
   BF16: 16,
   FP16: 16,
   FP8: 8,
+  MXFP8: 8,
   MXFP4: 4,
   FP4: 4,
   W4A8: 4,
@@ -16,12 +17,12 @@ export function nominalBytes(dtype: DType): number {
   return DTYPE_BITS[dtype] / 8;
 }
 
-/** Storage bytes including block scales for MXFP4. */
+/** Storage bytes including block scales for MXFP8/MXFP4. */
 export function storageBytes(elements: number, dtype: DType): number {
   if (elements <= 0) return 0;
   const bits = DTYPE_BITS[dtype];
   const data = Math.ceil((elements * bits) / 8);
-  const scale = dtype === "MXFP4" ? Math.ceil(elements / 32) : 0;
+  const scale = dtype === "MXFP4" || dtype === "MXFP8" ? Math.ceil(elements / 32) : 0;
   return data + scale;
 }
 
@@ -48,6 +49,7 @@ function supports(device: DeviceSpec, dtype: DType): boolean {
   if (device.supportedDtypes.includes(dtype)) return true;
   if (dtype === "FP4") return device.supportedDtypes.includes("MXFP4");
   if (dtype === "MXFP4") return device.supportedDtypes.includes("FP4");
+  if (dtype === "MXFP8") return device.supportedDtypes.includes("FP8");
   return false;
 }
 
@@ -60,6 +62,8 @@ function native(device: DeviceSpec, dtype: DType): boolean {
 
 function candidateChain(requested: DType): DType[] {
   switch (requested) {
+    case "MXFP8":
+      return ["MXFP8", "FP8", "BF16", "FP16"];
     case "MXFP4":
       return ["MXFP4", "FP4", "FP8", "BF16", "FP16"];
     case "FP4":
@@ -94,6 +98,7 @@ export interface ResolvedPrecision {
   q: ResolvedRole;
   kv: ResolvedRole;
   linear: ResolvedRole;
+  expert: ResolvedRole;
   conversion: boolean;
   notes: string[];
 }
@@ -138,13 +143,22 @@ export function resolvePrecision(precision: PrecisionConfig, device: DeviceSpec)
   const q = resolveRole(precision.q, device, "q");
   const kv = resolveRole(precision.kv, device, "kv");
   const linear = resolveRole(precision.linear, device, "linear");
-  const notes = [...weight.notes, ...activation.notes, ...q.notes, ...kv.notes, ...linear.notes];
+  const expert = resolveRole(precision.expert, device, "expert");
+  const notes = [
+    ...weight.notes,
+    ...activation.notes,
+    ...q.notes,
+    ...kv.notes,
+    ...linear.notes,
+    ...expert.notes,
+  ];
   return {
     weight,
     activation,
     q,
     kv,
     linear,
+    expert,
     conversion: weight.storage !== activation.compute || activation.storage !== activation.compute,
     notes,
   };
@@ -155,6 +169,7 @@ export function peakFor(device: DeviceSpec, dtype: DType): number {
   if (direct) return direct;
   if (dtype === "FP4" && device.dtypePeak.MXFP4) return device.dtypePeak.MXFP4;
   if (dtype === "MXFP4" && device.dtypePeak.FP4) return device.dtypePeak.FP4;
+  if (dtype === "MXFP8" && device.dtypePeak.FP8) return device.dtypePeak.FP8;
   return device.denseFlops;
 }
 
@@ -170,14 +185,25 @@ export function kvBytes(elements: number, precision: ResolvedPrecision): number 
   return storageBytes(elements, precision.kv.storage);
 }
 
+/** Conversion/unpack work for a concrete weight/activation pair. */
+export function roleConversionWork(
+  weightElements: number,
+  weight: ResolvedRole,
+  activation: ResolvedRole,
+): { flops: number; bytes: number } {
+  if (weight.storage === activation.compute && activation.storage === activation.compute) {
+    return { flops: 0, bytes: 0 };
+  }
+  return {
+    flops: weightElements * 2,
+    bytes: storageBytes(weightElements, weight.storage) * 2,
+  };
+}
+
 /** Conversion/unpack work for quantized weights, expressed as vector FLOPs and bytes. */
 export function conversionWork(
   weightElements: number,
   precision: ResolvedPrecision,
 ): { flops: number; bytes: number } {
-  if (!precision.conversion) return { flops: 0, bytes: 0 };
-  return {
-    flops: weightElements * 2,
-    bytes: weightBytes(weightElements, precision) * 2,
-  };
+  return roleConversionWork(weightElements, precision.weight, precision.activation);
 }

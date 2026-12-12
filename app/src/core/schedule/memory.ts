@@ -26,6 +26,9 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
   const { model, precision } = placement;
   const p = placement.scene.parallel;
   const weightBytes = precision.weight.storage;
+  const qStorage = precision.q.storage;
+  const linearStorage = precision.linear.storage;
+  const expertStorage = precision.expert.storage;
   const kvStorage = precision.kv.storage;
   const actStorage = precision.activation.storage;
   const localVocab = Math.ceil(model.vocab / p.tp);
@@ -50,26 +53,27 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
   const linearLayerCount = input.stageLayers.length - fullLayerCount;
 
   let weightElements = localVocab * model.hidden;
+  let qWeightElements = 0;
+  let linearWeightElements = 0;
+  let expertWeightElements = 0;
   if (!model.tieEmbedding) weightElements += localVocab * model.hidden;
   for (const layerIndex of input.stageLayers) {
     const kind = model.layerTypes[layerIndex] ?? "dense";
     weightElements += 2 * model.hidden;
     if (model.attentionLayerTypes?.[layerIndex] === "linear" && linearCfg) {
-      weightElements += model.hidden * linearQkvWidth + linearOutDim * model.hidden;
+      linearWeightElements += model.hidden * linearQkvWidth + linearOutDim * model.hidden;
     } else if (model.attention === "MLA" && mla) {
+      qWeightElements += model.hidden * mla.qLoraRank + mla.qLoraRank * localQ * dq;
       weightElements +=
-        model.hidden * mla.qLoraRank +
-        mla.qLoraRank * localQ * dq +
-        model.hidden * (mla.kvLoraRank + mla.ropeDim) +
-        localQ * dq * model.hidden;
+        model.hidden * (mla.kvLoraRank + mla.ropeDim) + localQ * dq * model.hidden;
     } else {
+      qWeightElements += model.hidden * (model.qGate ? 2 : 1) * localQ * dq;
       weightElements +=
-        model.hidden * ((model.qGate ? 2 : 1) * localQ * dq + 2 * localKv * dq) +
-        localQ * dq * model.hidden;
+        model.hidden * 2 * localKv * dq + localQ * dq * model.hidden;
     }
     if (kind === "moe" && model.ffn === "moe") {
       weightElements += model.hidden * model.experts;
-      weightElements += placement.maxLocalExperts * 3 * model.hidden * model.moeIntermediate;
+      expertWeightElements += placement.maxLocalExperts * 3 * model.hidden * model.moeIntermediate;
       if (model.sharedExperts > 0) {
         weightElements += 3 * model.hidden * sharedI * model.sharedExperts;
       }
@@ -91,7 +95,11 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
     (linearCfg?.keyHeadDim ?? 0) *
     (linearCfg?.valueHeadDim ?? 0);
 
-  const weightBytesTotal = storageBytes(weightElements, weightBytes);
+  const weightBytesTotal =
+    storageBytes(weightElements, weightBytes) +
+    storageBytes(qWeightElements, qStorage) +
+    storageBytes(linearWeightElements, linearStorage) +
+    storageBytes(expertWeightElements, expertStorage);
   const kvBytesTotal = storageBytes(kvElements, kvStorage);
   const linearStateBytesTotal = linearStateElements * 4;
   const tokens = Math.max(0, input.tokensForOps);
@@ -122,7 +130,7 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
         born: cursor,
         lastUse: cursor + lifetime,
       });
-      cursor += lifetime;
+      cursor += 1;
     };
     add("hidden", tokens * model.hidden, 3);
     add("norm1", tokens * model.hidden);
@@ -151,7 +159,19 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
   cursor += 1;
   tensors.push({ id: "final_norm", kind: "active", bytes: tokens * model.hidden * actBytesPerElement, born: cursor, lastUse: cursor + 2 });
   cursor += 2;
-  const activePeak = Math.max(...tensors.filter((t) => t.kind === "active").map((t) => t.bytes), 0);
+  const activeEvents = tensors
+    .filter((tensor) => tensor.kind === "active")
+    .flatMap((tensor) => [
+      { at: tensor.born, delta: tensor.bytes },
+      { at: tensor.lastUse, delta: -tensor.bytes },
+    ])
+    .sort((a, b) => a.at - b.at || a.delta - b.delta);
+  let activeNow = 0;
+  let activePeak = 0;
+  for (const event of activeEvents) {
+    activeNow += event.delta;
+    activePeak = Math.max(activePeak, activeNow);
+  }
   const workspaceBytes = input.expected ? Math.max(2 ** 20, activePeak * 0.05) : 0;
   if (workspaceBytes > 0) {
     tensors.push({ id: "workspace", kind: "workspace", bytes: workspaceBytes, born: 1, lastUse: cursor + 4 });
