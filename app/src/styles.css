@@ -757,6 +757,53 @@ td.wrap {
   stroke-width: 2;
 }
 
+.chart-canvas .chart-legend-item {
+  cursor: pointer;
+}
+
+.chart-canvas .chart-legend-item.off {
+  opacity: 0.35;
+}
+
+.chart-canvas .chart-legend-item.off text {
+  text-decoration: line-through;
+}
+
+.chart-canvas .chart-crosshair {
+  stroke: var(--line-strong);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.chart-canvas .chart-tip-bg {
+  fill: var(--panel);
+  stroke: var(--line-strong);
+  stroke-width: 1;
+}
+
+.chart-canvas .chart-tip-title {
+  fill: var(--muted);
+  font-size: 10px;
+}
+
+.chart-canvas .chart-tip-row {
+  fill: var(--text);
+  font-size: 10px;
+}
+
+.chart-hint {
+  color: var(--muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+  margin-right: 5px;
+}
+
+@media (max-width: 820px) {
+  .chart-hint {
+    display: none;
+  }
+}
+
 .chart-empty {
   padding: 40px 16px;
   text-align: center;

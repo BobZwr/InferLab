@@ -218,6 +218,18 @@ test("imports trace and measured files offline", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "67 × 7 精度矩阵" })).toBeVisible();
 });
 
+test("chart hover and legend toggle work offline", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(offlineUrl);
+  await expect(page.locator(".status-pill")).toContainText("已完成", { timeout: 25_000 });
+  const chart = page.locator(".chart-frame").first();
+  await chart.locator("circle.point-hit").first().hover();
+  await expect(chart.locator(".chart-tip-bg")).toBeVisible();
+  await expect(chart.locator(".chart-tip-title")).toContainText("TTFT");
+  await chart.locator(".chart-legend-item").first().click();
+  await expect(chart.locator(".chart-legend-item.off")).toHaveCount(1);
+});
+
 test("mobile layout has no horizontal overflow", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(offlineUrl);

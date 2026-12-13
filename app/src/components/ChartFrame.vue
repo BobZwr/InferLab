@@ -50,7 +50,6 @@ function zoomBy(factor: number): void {
 }
 
 function onWheel(event: WheelEvent): void {
-  if (!event.ctrlKey && !event.metaKey) return;
   event.preventDefault();
   const rect = svg.value?.getBoundingClientRect();
   if (!rect) return;
@@ -157,6 +156,7 @@ defineExpose({ reset, exportPng });
         <span v-if="subtitle"> · {{ subtitle }}</span>
       </div>
       <div class="actions">
+        <span class="chart-hint">滚轮缩放 · 拖拽平移 · Shift+拖拽框选</span>
         <button title="缩小" @click="zoomBy(1 / 1.2)">−</button>
         <button title="放大" @click="zoomBy(1.2)">＋</button>
         <button title="复位" @click="reset">复位</button>
