@@ -267,7 +267,7 @@ time    {{ fmtUs(selectedOp.durationS) }}</pre>
           </div>
           <div v-else class="empty">没有节点</div>
           <div class="section-title">ITL 随 Batch 变化</div>
-          <ChartFrame title="Decode step" subtitle="按 batch 重新估算，未做缓存" filename="batch-itl" :height="280">
+          <ChartFrame title="Decode step" subtitle="按 batch 重新估算，未做缓存" filename="batch-itl" :height="300">
             <SvgPlot :series="batchSeries" x-label="Batch" y-label="Decode step (ms)" :height="280" />
           </ChartFrame>
         </div>

@@ -10,7 +10,7 @@ InferLab 是一个可复算、离线运行的大模型推理部署估算器。�
 
 | 可估算模型 | 硬件 | 测试 | 离线产物 |
 |---:|---:|---:|---:|
-| 5 + 2 待补 config | 11 台（8 datasheet / 3 estimated） | 81 tests · 8 E2E | 单文件约 1.6 MB |
+| 5 + 2 待补 config | 11 台（8 datasheet / 3 estimated） | 81 tests · 9 E2E | 单文件约 1.6 MB |
 
 ## 目录
 
@@ -257,7 +257,7 @@ node tools/calibrate.mjs --input samples.json --output efficiency.json --version
 | 项 | 结果 |
 |---|---|
 | `npm test` | 81 tests passed（12 个测试文件） |
-| `npm run test:e2e` | 8 项 `file://` 冒烟通过 |
+| `npm run test:e2e` | 9 项 `file://` 冒烟通过 |
 | `npm run test:reference` | 12 reference checks passed |
 | `npm run typecheck` | 通过 |
 | `npm run build:offline` | 通过，单文件约 1.6 MB |

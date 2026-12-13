@@ -30,7 +30,10 @@ const rows = computed(() => {
 });
 
 const series = computed<PlotSeries[]>(() => {
-  const valid = rows.value.filter((row) => row.candidate.status !== "INVALID" && row.candidate.status !== "UNSUPPORTED");
+  // OOM / invalid lengths stay in the table but would blow up the chart domain.
+  const valid = rows.value.filter(
+    (row) => row.candidate.status === "OK" || row.candidate.status === "SLO_FAIL",
+  );
   const make = (id: string, label: string, color: string, pick: (row: (typeof rows.value)[number]) => number | null): PlotSeries => ({
     id,
     label,
@@ -142,14 +145,14 @@ function explain(): void {
         </div>
       </div>
 
-      <ChartFrame title="长度曲线" subtitle="x=prompt tokens（对数） · y=ms · SLO 门限为独立虚线" filename="endtoend">
+      <ChartFrame title="长度曲线" subtitle="x=prompt tokens（对数） · y=ms · SLO 门限为独立虚线" filename="endtoend" :height="340">
         <SvgPlot
           :series="series"
           x-label="prompt tokens"
           y-label="ms"
           :x-log="true"
           :y-log="true"
-          :height="380"
+          :height="320"
         />
       </ChartFrame>
 

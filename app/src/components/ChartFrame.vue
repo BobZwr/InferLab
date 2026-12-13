@@ -154,7 +154,7 @@ defineExpose({ reset, exportPng });
     <div class="chart-toolbar">
       <div>
         <b v-if="title" style="color: var(--text)">{{ title }}</b>
-        <span v-if="subtitle"> {{ subtitle }}</span>
+        <span v-if="subtitle"> · {{ subtitle }}</span>
       </div>
       <div class="actions">
         <button title="缩小" @click="zoomBy(1 / 1.2)">−</button>

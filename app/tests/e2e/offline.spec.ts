@@ -218,3 +218,32 @@ test("imports trace and measured files offline", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "67 × 7 精度矩阵" })).toBeVisible();
 });
 
+test("mobile layout has no horizontal overflow", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(offlineUrl);
+  await expect(page.locator(".status-pill")).toContainText("已完成", { timeout: 25_000 });
+  const routes = [
+    "overview",
+    "structure",
+    "operators",
+    "parallel",
+    "pd",
+    "sensitivity",
+    "endtoend",
+    "bench",
+    "trace",
+    "assets",
+  ];
+  for (const route of routes) {
+    await page.goto(`${offlineUrl}#/${route}`);
+    await page.waitForTimeout(250);
+    const { scrollWidth, clientWidth } = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+    }));
+    expect(scrollWidth, `${route} overflows ${scrollWidth} > ${clientWidth}`).toBeLessThanOrEqual(
+      clientWidth + 1,
+    );
+  }
+});
+

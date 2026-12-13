@@ -1102,6 +1102,18 @@ td.wrap {
     padding: 10px 14px;
     height: auto;
     flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .topbar-left {
+    flex: 1 1 100%;
+  }
+  .topbar-right {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .workspace-bar {
+    position: static;
   }
   .content {
     padding: 16px 14px 50px;
@@ -1122,12 +1134,30 @@ td.wrap {
   z-index: 61;
   width: min(780px, 94vw);
   max-height: 88vh;
-  overflow: auto;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 16px;
   padding: 22px 24px;
   box-shadow: 0 30px 90px rgba(10, 20, 40, 0.3);
+}
+
+.modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.modal-card > .row.between {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+
+.modal-card > .row.between > div {
+  min-width: 0;
 }
 
 .factor-list {

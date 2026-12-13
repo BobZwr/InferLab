@@ -108,38 +108,40 @@ function apply(): void {
         <button class="ghost" @click="emit('close')">关闭</button>
       </div>
 
-      <div class="factor-list" style="margin: 16px 0">
-        <div v-for="row in rows" :key="row.key" class="factor-row">
-          <div class="factor-label">
-            <b>{{ row.label }}</b>
-            <span class="sub">{{ row.hint }}</span>
-          </div>
-          <div class="chips">
-            <button
-              v-for="value in optionsFor(row.key)"
-              :key="`${row.key}-${value}`"
-              class="chip"
-              :class="{ on: selected(row.key).includes(value) }"
-              @click="toggle(row.key, value)"
-            >
-              {{ value }}
-            </button>
-          </div>
-          <div class="factor-actions">
-            <button class="small ghost" @click="selectAll(row.key)">全选</button>
-            <button class="small ghost" @click="clearAll(row.key)">最少</button>
+      <div class="modal-body">
+        <div class="factor-list" style="margin: 16px 0">
+          <div v-for="row in rows" :key="row.key" class="factor-row">
+            <div class="factor-label">
+              <b>{{ row.label }}</b>
+              <span class="sub">{{ row.hint }}</span>
+            </div>
+            <div class="chips">
+              <button
+                v-for="value in optionsFor(row.key)"
+                :key="`${row.key}-${value}`"
+                class="chip"
+                :class="{ on: selected(row.key).includes(value) }"
+                @click="toggle(row.key, value)"
+              >
+                {{ value }}
+              </button>
+            </div>
+            <div class="factor-actions">
+              <button class="small ghost" @click="selectAll(row.key)">全选</button>
+              <button class="small ghost" @click="clearAll(row.key)">最少</button>
+            </div>
           </div>
         </div>
-      </div>
 
-      <div class="form-grid">
-        <label class="field">
-          最大候选数
-          <input v-model.number="maxCandidates" type="number" min="1" max="2000" step="20" />
-        </label>
-        <div class="field">
-          说明
-          <small>候选越多搜索越慢；Worker 会分批回传。截断会在覆盖率中标记。</small>
+        <div class="form-grid">
+          <label class="field">
+            最大候选数
+            <input v-model.number="maxCandidates" type="number" min="1" max="2000" step="20" />
+          </label>
+          <div class="field">
+            说明
+            <small>候选越多搜索越慢；Worker 会分批回传。截断会在覆盖率中标记。</small>
+          </div>
         </div>
       </div>
 
