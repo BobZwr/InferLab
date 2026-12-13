@@ -15,7 +15,10 @@ const scenario = useScenarioStore();
 const run = useRunStore();
 const ui = useUiStore();
 
-const budget = ref(Math.min(scenario.snapshot.pd.budget, getTopology(scenario.snapshot.topologyId)?.cards ?? 1024));
+const budget = ref(scenario.snapshot.pd.budget);
+const budgetMax = computed(() =>
+  Math.max(topology.value?.cards ?? 1024, scenario.snapshot.pd.budget),
+);
 const pDevice = ref(scenario.snapshot.pd.pDeviceId);
 const dDevice = ref(scenario.snapshot.pd.dDeviceId);
 const linkGBs = ref(scenario.snapshot.pd.linkGBs);
@@ -73,7 +76,7 @@ const engineSeries = computed<PlotSeries[]>(() => {
     id,
     label,
     color,
-    kind: "line",
+    kind: "scatter",
     points: sorted
       .filter((row) => pick(row) !== null)
       .map((row) => ({
@@ -217,7 +220,7 @@ const dDeviceSpec = computed(() => getDevice(dDevice.value));
       <div class="form-grid">
         <label class="field full">
           总预算 · {{ budget }} 卡
-          <input v-model.number="budget" type="range" :min="8" :max="topology?.cards ?? 1024" step="8" />
+          <input v-model.number="budget" type="range" :min="8" :max="budgetMax" step="8" />
         </label>
         <label class="field">
           P 设备
@@ -278,6 +281,10 @@ const dDeviceSpec = computed(() => getDevice(dDevice.value));
       <div class="notice" style="margin-top: 10px">
         交互算例 C 使用文档给定常量（P 4096 prompt tok/s/卡、D 64 output tok/s/卡、每请求 4 GB、10 µs 启动），只验证单位与预算；
         引擎搜索使用所选候选的实际 shape 与显存。两者不可混作同一结论。
+      </div>
+      <div v-if="topology && budget > topology.cards" class="notice warn" style="margin-top: 10px">
+        预算 {{ budget }} die 超过单节点 {{ topology.cards }} die；PD 按
+        {{ Math.ceil(budget / topology.cards) }} 个 A3 节点枚举。
       </div>
     </div>
 

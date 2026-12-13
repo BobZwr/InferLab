@@ -32,9 +32,9 @@ describe("real assets", () => {
     expect(ascendDt?.dtypePeak.FP4).toBe(1561e12);
     expect(listTopologies().length).toBeGreaterThanOrEqual(6);
     const calibrated = listDevices().filter((device) => device.calibration);
-    expect(calibrated).toHaveLength(10);
+    expect(calibrated).toHaveLength(11);
     expect(calibrated.filter((device) => device.calibration?.status === "datasheet")).toHaveLength(8);
-    expect(calibrated.filter((device) => device.calibration?.status === "estimated")).toHaveLength(2);
+    expect(calibrated.filter((device) => device.calibration?.status === "estimated")).toHaveLength(3);
     expect(calibrated.every((device) => device.calibration?.efficiencyStatus === "assumed")).toBe(true);
     expect(listTopologies().every((topology) => topology.support === "partial")).toBe(true);
   });
@@ -80,7 +80,7 @@ describe("real assets", () => {
     ).toBe(true);
   });
 
-  it("loads the default DeepSeek-V4.1 W8A8 + Atlas A3 scene", () => {
+  it("loads the default DeepSeek-V4.1 W8A8 + Atlas A3 16-die scene", () => {
     const scene = createRealScene();
     const model = getModel(scene.modelId);
     expect(model?.numLayers).toBe(40);
@@ -91,17 +91,18 @@ describe("real assets", () => {
     expect(scene.precision.w).toBe("INT8");
     expect(scene.precision.expert).toBe("INT8");
     expect(scene.precision.kv).toBe("BF16");
-    expect(scene.devices).toEqual(["huawei-ascend-910c-128gb"]);
+    expect(scene.devices).toEqual(["huawei-ascend-910c-die-64gb"]);
     expect(scene.topologyId).toBe("huawei-atlas-900-a3");
-    expect(scene.parallel).toMatchObject({ tp: 4, pp: 1, dp: 4, ep: 8 });
-    expect(getDevice(scene.devices[0])?.memoryLabel).toBe("128 GB");
+    expect(scene.parallel).toMatchObject({ tp: 4, pp: 1, dp: 4, ep: 16 });
+    expect(getTopology(scene.topologyId)?.cards).toBe(16);
+    expect(getDevice(scene.devices[0])?.memoryLabel).toBe("64 GB / die");
     const candidate = estimateCandidate({ scene, deviceId: scene.devices[0] });
     expect(candidate.status).not.toBe("INVALID");
     expect(candidate.status).not.toBe("UNKNOWN");
     expect(candidate.status).not.toBe("OOM");
     expect(candidate.opCosts.length).toBeGreaterThan(100);
     expect(candidate.peakBytes).not.toBeNull();
-    expect(candidate.peakBytes!).toBeLessThan(128e9);
+    expect(candidate.peakBytes!).toBeLessThan(64e9);
   }, 30000);
 
   it("models Qwen4 hybrid attention with linear and full layers", () => {

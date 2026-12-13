@@ -6,11 +6,11 @@ InferLab 是一个可复算、离线运行的大模型推理部署估算器。�
 
 ![总览与帕累托](docs/assets/overview.png)
 
-> 默认场景：DeepSeek-V4.1-Flash **W8A8（INT8）** + Ascend 910C 128GB，Atlas 900 A3，**TP4 / DP4 / EP8，16 卡**，预期模式，`assumed-v1` 效率档。EP8 对齐 A3 的 8 NPU 域，避免跨域专家通信；910C 当前仍是 `estimated` SKU。
+> 默认场景：DeepSeek-V4.1-Flash **W8A8（INT8）** + 8×Ascend 910C / **16 die**（每 die 64GB），Atlas 900 A3，**TP4 / DP4 / EP16，16 die**，预期模式，`assumed-v1` 效率档。16 个逻辑 die 刚好覆盖一个 A3 节点；PD 预算 32 die 按 2 节点枚举。910C 单 die 与效率档仍是推导/估算值。
 
 | 可估算模型 | 硬件 | 测试 | 离线产物 |
 |---:|---:|---:|---:|
-| 5 + 2 待补 config | 10 台（8 datasheet / 2 estimated） | 81 tests · 8 E2E | 单文件约 1.6 MB |
+| 5 + 2 待补 config | 11 台（8 datasheet / 3 estimated） | 81 tests · 8 E2E | 单文件约 1.6 MB |
 
 ## 目录
 
@@ -46,7 +46,7 @@ InferLab 是一个可复算、离线运行的大模型推理部署估算器。�
   </tr>
   <tr>
     <td width="50%"><img src="docs/assets/pd.png" alt="PD 分离配置"><br><sub><b>PD 分离</b>：预算、P/D 设备、KV 链路、首 token 与容量 KPI。</sub></td>
-    <td width="50%"><img src="docs/assets/pd-results.png" alt="PD 预算扫描"><br><sub><b>PD 寻优</b>：P:D 预算扫描曲线，以及 P/D/KV 三段容量的下包络。</sub></td>
+    <td width="50%"><img src="docs/assets/pd-results.png" alt="PD 预算扫描"><br><sub><b>PD 寻优</b>：默认 32 die 下只有 P16:D16 一个可行配比；下图为文档算例的容量下包络。</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/assets/endtoend.png" alt="端到端 SLO"><br><sub><b>端到端 SLO</b>：复用已选配置扫描长度，TTFT/ITL/E2E 与独立 SLO 门限。</sub></td>
@@ -170,7 +170,7 @@ npm run build:offline
 |---|---|---|
 | 可估算模型 | 5 | DeepSeek-V4.1-Flash；Qwen3.5-27B / 35B-A3B / 397B-A17B；Qwen4-35B-A3B |
 | 待补配置 | 2 | Qwen3.8-Flash、Qwen3.8-Max（公开 config 未取得，未进入估算目录） |
-| 硬件 | 10 | NVIDIA H100/H200/B200/A100/L40S/RTX 4090/H20；昇腾 910B/910C/950DT |
+| 硬件 | 11 | NVIDIA H100/H200/B200/A100/L40S/RTX 4090/H20；昇腾 910B/910C（128GB 封装 + 64GB 单 die）/950DT |
 | 拓扑 | 6 | HGX H100/B200 8 卡域、1024 卡集群；Atlas 800T A2 / 900 A3 / 650E |
 | 效率档 | 5 | `theory-v1`、`assumed-v1`、`conservative-v1`、`balanced-v1`、`aggressive-v1` |
 
@@ -192,7 +192,7 @@ npm run build:offline
 
 | 预置 | 精度 | 说明 |
 |---|---|---|
-| **W8A8 · Atlas A3（默认）** | `w/a/expert = INT8`，`kv/q/linear = BF16` | Ascend 910C 128GB；TP4/PP1/DP4/EP8，16 卡；910C 为 `estimated` SKU |
+| **W8A8 · Atlas A3（默认）** | `w/a/expert = INT8`，`kv/q/linear = BF16` | 8×910C / 16 die（64GB/die）；TP4/PP1/DP4/EP16，16 die；PD 预算 32 die = 2 节点；910C die 为 `estimated` |
 | 官方原生 FP8/FP4 | `w/a = FP8`，`expert/kv = FP4`，`q/linear = BF16` | 对应官方 `quantization_config`；TP8 / PP1 / DP4 / EP32，32 卡；H100/H200 的 FP4 回退到 FP8 |
 
 入口：顶部“更多”、资产管理页“预置场景”、场景配置 → 模型与精度。
@@ -219,7 +219,8 @@ V4.1-Flash 的 `compress_ratios`、DSA indexer、Engram、`hc_mult`、视觉塔�
 
 逐字段来源、折算方式和缺口见 [docs/HARDWARE.md](docs/HARDWARE.md)。
 
-- **10 台设备**：8 台 `datasheet`（官方规格/折算）、2 台 `estimated`（910B/910C 具体 SKU 未锁定）、0 台 `measured`。
+- **11 台设备**：8 台 `datasheet`（官方规格/折算）、3 台 `estimated`（910B、910C 封装、910C 单 die）、0 台 `measured`。
+- **A3 口径**：Atlas 900 A3 = 8×910C 双 die 封装 = 16 个逻辑 die；单 die 规格按封装/2 推导，跨节点 fabric 未建模。
 - **效率档**：所有设备当前使用 `assumed-v1`（compute 0.7 / HBM 0.7 / L2 0.8 / network 0.85），`efficiencyStatus = assumed`。
 - **口径统一**：显存按 GB（10^9 B）；互联带宽存单向值；官方稀疏峰值除以 2 得 dense；H100/H200/B200/A100/L40S/4090/H20/950DT 的主要值有公开页依据。
 - **未校准项**：L2 带宽、tile、vector 峰值、SM/AI Core 数、launch 开销大多是估算。
@@ -260,7 +261,7 @@ node tools/calibrate.mjs --input samples.json --output efficiency.json --version
 | `npm run test:reference` | 12 reference checks passed |
 | `npm run typecheck` | 通过 |
 | `npm run build:offline` | 通过，单文件约 1.6 MB |
-| 硬件数据 | 10 台：8 datasheet / 2 estimated / 0 measured |
+| 硬件数据 | 11 台：8 datasheet / 3 estimated / 0 measured |
 
 参考夹具覆盖：
 

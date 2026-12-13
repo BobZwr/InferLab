@@ -23,7 +23,7 @@ export const SCENARIO_PRESETS: ScenarioPreset[] = [
     id: "deepseek-v4.1-flash-w8a8",
     name: "DeepSeek-V4.1-Flash · W8A8 · Atlas A3 · TP4/DP4",
     description:
-      "默认场景：官方架构 + W8A8（INT8）部署口径，Ascend 910C 128GB，Atlas 900 A3，TP4/DP4/EP8，16 卡。EP8 对齐 A3 的 8 NPU 域，避免跨域专家通信。",
+      "默认场景：官方架构 + W8A8（INT8）部署口径，8×910C / 16 die（每 die 64GB），Atlas 900 A3，TP4/DP4/EP16。16 个逻辑 die 刚好覆盖一个 A3 节点；PD 预算 32 die 需要 2 个节点。",
   },
   {
     id: "deepseek-v4.1-flash-official",
@@ -38,12 +38,12 @@ export function buildPreset(id: ScenarioPresetId, base: Scene): Scene {
     return {
       ...base,
       modelId: "deepseek-v4.1-flash",
-      devices: ["huawei-ascend-910c-128gb"],
+      devices: ["huawei-ascend-910c-die-64gb"],
       topologyId: "huawei-atlas-900-a3",
       mode: "expected",
       efficiencyId: "assumed-v1",
       precision: { ...(W8A8?.precision ?? base.precision) },
-      parallel: { tp: 4, pp: 1, dp: 4, pcp: 1, dcp: 1, ep: 8 },
+      parallel: { tp: 4, pp: 1, dp: 4, pcp: 1, dcp: 1, ep: 16 },
       workload: { prompt: 2048, output: 256, batchPerReplica: 1, arrivalRps: 0.1 },
       runtime: {
         ...base.runtime,
@@ -60,10 +60,10 @@ export function buildPreset(id: ScenarioPresetId, base: Scene): Scene {
       pd: {
         ...base.pd,
         mode: "split",
-        budget: 384,
-        initialP: 192,
-        pDeviceId: "huawei-ascend-910c-128gb",
-        dDeviceId: "huawei-ascend-910c-128gb",
+        budget: 32,
+        initialP: 16,
+        pDeviceId: "huawei-ascend-910c-die-64gb",
+        dDeviceId: "huawei-ascend-910c-die-64gb",
         linkGBs: 25,
         setupUs: 10,
       },

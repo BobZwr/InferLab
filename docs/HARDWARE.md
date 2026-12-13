@@ -15,6 +15,7 @@
 | NVIDIA H20 | 96 GB / 4.0 TB/s | 148 TF | 296 TF | — | 296 TOPS | 50 MB* | 78 | 1.5 µs* | datasheet |
 | 昇腾 910B | 64 GB / 800 GB/s | 280 TF | — | — | 560 TOPS | 128 MB* | 32* | 3.5 µs* | estimated |
 | 昇腾 910C | 128 GB / 3.2 TB/s | 780 TF | — | — | 1.56 POPS | 256 MB* | 64* | 3.5 µs* | estimated |
+| 昇腾 910C（单 die） | 64 GB / 1.6 TB/s | 390 TF | — | — | 780 TOPS | 128 MB* | 32* | 3.5 µs* | estimated |
 | 昇腾 950DT | 96 GB / 4.0 TB/s | 425 TF | 804 TF | 1.561 PF | 804 TOPS | 128 MB* | 64* | 2.1 µs* | datasheet |
 
 `*` = 估算/推导字段，不是厂商公布的完整 SKU 参数。`—` = 该设备未声明该精度路径。
@@ -32,6 +33,7 @@
 | H20 | NVIDIA H20 公开规格 | 96 GB、4 TB/s、148 TF BF16、296 TF FP8 |
 | 910B | Atlas 800T A2 公开口径 | 8 NPU 2.24 PF FP16 => 280 TF/NPU；64 GB、800 GB/s 为公开口径 |
 | 910C | Atlas 900 A3 公开口径 | 当前取保守 780 TF BF16；128 GB、3.2 TB/s；FP8 未声明 |
+| 910C 单 die | 910C 双 die 封装 / 2 | 64 GB、1.6 TB/s、390 TF BF16、780 TOPS INT8；die 级资源拆分是推导值，不是厂商 SKU |
 | 950DT | Atlas 650E 产品页 | 整机 768 GB、3.40 PF FP16、6.43 PF FP8、12.48 PF FP4、4.0 TB/s，均 /8 |
 
 ## 3. 校准状态
@@ -75,11 +77,11 @@ node tools/calibrate.mjs --input samples.json --output efficiency.json --version
 
 - 节点内带宽统一存**单向**值：NVIDIA NVLink 4 900 GB/s 双向 → 450 GB/s；NVLink 5 1.8 TB/s 双向 → 900 GB/s；昇腾 650E 784 GB/s 双向 → 392 GB/s。
 - 跨域 400Gb/s IB/RoCE ≈ 50 GB/s 单向；200GE ≈ 25 GB/s 单向。
-- 910B/910C 拓扑的 HCCS/UB 具体路径没有完整公开规格，当前按 392 GB/s 域内 + 200GE 域间推导，状态 `partial`。
+- 910B/910C 拓扑的 HCCS/UB 具体路径没有完整公开规格，当前按 392 GB/s 域内推导，状态 `partial`。Atlas 900 A3 按 **8×910C 双 die 封装 = 16 个逻辑 die、单节点 16 die 域**建模；跨节点 fabric 未建模，PD 预算超过 16 die 时按多节点枚举。910C 单 die 是封装规格的一半，属于推导资源，不是独立 SKU。
 
 ## 6. 已知缺口
 
-1. 910B/910C 具体 SKU（910B3/B4、910C 型号）未锁定；需要厂商白皮书或实测。
+1. 910B/910C 具体 SKU（910B3/B4、910C 型号、910C 单 die 资源拆分）未锁定；需要厂商白皮书或实测。
 2. B200 的 L2 容量、SM 数、launch 开销为估算；NVIDIA 产品页未给出单 GPU 这些字段。
 3. 所有设备的 L2 带宽、tile、vector 峰值、launch 开销均为工程假设，缺 per-op 采样。
 4. 效率档没有任何真实测量样本；当前只完成规格级校准，不能宣称性能已校准。

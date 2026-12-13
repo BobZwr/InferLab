@@ -281,11 +281,6 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
         ).toFixed(0)} GB/s 读取代理计。`,
       );
     }
-    if (scene.pd.budget > placement.topology.cards) {
-      warnings.push(
-        `PD 预算 ${scene.pd.budget} 超过拓扑 ${placement.topology.id} 的 ${placement.topology.cards} 卡；搜索仍按预算枚举。`,
-      );
-    }
     if (scene.runtime.prefixTokens > 0) {
       warnings.push("Prefix 命中按 HBM 读取近似；远端加载排队未接入。");
     }

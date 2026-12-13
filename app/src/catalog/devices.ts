@@ -192,6 +192,7 @@ export const DEVICES: Record<string, DeviceSpec> = {
   "nvidia-h20-96gb": {"id":"nvidia-h20-96gb","name":"NVIDIA H20 96GB","vendor":"NVIDIA","revision":"public-spec-2024","memoryBytes":96000000000,"memoryLabel":"96 GB","denseFlops":148000000000000,"vectorFlops":44000000000000,"hbmBw":4000000000000,"l2Bytes":52428800,"l2Bw":5500000000000,"units":78,"tile":{"m":128,"n":128,"k":32},"launchS":0.0000015,"dtypePeak":{"BF16":148000000000000,"FP16":148000000000000,"FP8":296000000000000,"INT8":296000000000000},"supportedDtypes":["BF16","FP16","FP8","INT8"],"nativeDtypes":["BF16","FP16","FP8","INT8"],"source":"NVIDIA H20 public spec; L2/units/vector estimated.","efficiency":assumed,"verified":false,"support":"partial"},
   "huawei-ascend-910b-64gb": {"id":"huawei-ascend-910b-64gb","name":"Huawei Ascend 910B 64GB","vendor":"Huawei","revision":"public-spec-800T-A2","memoryBytes":64000000000,"memoryLabel":"64 GB","denseFlops":280000000000000,"vectorFlops":40000000000000,"hbmBw":800000000000,"l2Bytes":134217728,"l2Bw":3000000000000,"units":32,"tile":{"m":128,"n":128,"k":32},"launchS":0.0000035,"dtypePeak":{"BF16":280000000000000,"FP16":280000000000000,"INT8":560000000000000},"supportedDtypes":["BF16","FP16","INT8"],"nativeDtypes":["BF16","FP16","INT8"],"source":"Huawei Atlas 800T A2 public figure: 2.24 PFLOPS FP16 per 8-NPU server => 280 TFLOPS/NPU; 64GB HBM2e, 800GB/s. SKU varies; L2/units/tile/vector/launch estimated.","efficiency":assumed,"verified":false,"support":"partial"},
   "huawei-ascend-910c-128gb": {"id":"huawei-ascend-910c-128gb","name":"Huawei Ascend 910C 128GB","vendor":"Huawei","revision":"public-spec-900-A3","memoryBytes":128000000000,"memoryLabel":"128 GB","denseFlops":780000000000000,"vectorFlops":80000000000000,"hbmBw":3200000000000,"l2Bytes":268435456,"l2Bw":8000000000000,"units":64,"tile":{"m":128,"n":128,"k":32},"launchS":0.0000035,"dtypePeak":{"BF16":780000000000000,"FP16":780000000000000,"INT8":1560000000000000},"supportedDtypes":["BF16","FP16","INT8"],"nativeDtypes":["BF16","FP16","INT8"],"source":"Huawei Atlas 900 A3 SuperPoD public figures; dual-die 910C class. Exact SKU, FP8 path and L2/units/tile/vector/launch need vendor confirmation.","efficiency":assumed,"verified":false,"support":"partial"},
+  "huawei-ascend-910c-die-64gb": {"id":"huawei-ascend-910c-die-64gb","name":"Huawei Ascend 910C · 1 die 64GB","vendor":"Huawei","revision":"public-spec-900-A3-die","memoryBytes":64000000000,"memoryLabel":"64 GB / die","denseFlops":390000000000000,"vectorFlops":40000000000000,"hbmBw":1600000000000,"l2Bytes":134217728,"l2Bw":4000000000000,"units":32,"tile":{"m":128,"n":128,"k":32},"launchS":0.0000035,"dtypePeak":{"BF16":390000000000000,"FP16":390000000000000,"INT8":780000000000000},"supportedDtypes":["BF16","FP16","INT8"],"nativeDtypes":["BF16","FP16","INT8"],"source":"910C dual-die package split into two logical dies: memory/HBM/compute/L2/units = package/2. Package figures from Atlas 900 A3; die-level resource split is derived, not a vendor SKU.","efficiency":assumed,"verified":false,"support":"partial"},
   "huawei-ascend-950dt-96gb": {"id":"huawei-ascend-950dt-96gb","name":"Huawei Ascend 950DT 96GB","vendor":"Huawei","revision":"atlas-650e","memoryBytes":96000000000,"memoryLabel":"96 GB","denseFlops":425000000000000,"vectorFlops":50000000000000,"hbmBw":4000000000000,"l2Bytes":134217728,"l2Bw":8000000000000,"units":64,"tile":{"m":128,"n":128,"k":32},"launchS":0.0000021,"dtypePeak":{"BF16":425000000000000,"FP16":425000000000000,"FP8":804000000000000,"INT8":804000000000000,"FP4":1561000000000000,"MXFP4":1561000000000000},"supportedDtypes":["BF16","FP16","FP8","INT8","FP4","MXFP4"],"nativeDtypes":["BF16","FP16","FP8","INT8","FP4","MXFP4"],"source":"Huawei Atlas 650E (8x Ascend 950DT) page: 768GB total => 96GB/NPU, 4.0TB/s/NPU, 3.40 PFLOPS FP16/BF16, 6.43 PFLOPS FP8, 12.48 PFLOPS FP4 per system; divided by 8. L2/units/tile/vector estimated.","efficiency":assumed,"verified":false,"support":"partial"},
 };
 
@@ -445,6 +446,34 @@ const CALIBRATIONS: Record<string, DeviceCalibration> = {
     ],
     "notes": [
       "Public 910C/Atlas 900 A3 figures vary by source; current compute is conservative and marked estimated.",
+      "FP8 path is not claimed."
+    ]
+  },
+  "huawei-ascend-910c-die-64gb": {
+    "efficiencyProfileId": "assumed-v1",
+    "efficiencyStatus": "assumed",
+    "status": "estimated",
+    "verifiedFields": [
+      "memoryBytes(package/2)",
+      "memoryLabel",
+      "hbmBw(package/2)",
+      "denseFlops(BF16/FP16 package/2)"
+    ],
+    "estimatedFields": [
+      "dtypePeak(INT8)",
+      "l2Bytes",
+      "l2Bw",
+      "units",
+      "vectorFlops",
+      "tile",
+      "launchS"
+    ],
+    "sourceUrls": [
+      "https://e.huawei.com/cn/products/computing/ascend/atlas-900-a3-superpod"
+    ],
+    "notes": [
+      "Logical die = half of a dual-die 910C package: 64 GB, 1.6 TB/s, 390 TF BF16, 780 TOPS INT8.",
+      "Die-level split and L2/units/tile/vector/launch are derived estimates, not a vendor SKU.",
       "FP8 path is not claimed."
     ]
   },

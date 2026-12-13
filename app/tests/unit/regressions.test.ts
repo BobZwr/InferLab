@@ -59,7 +59,7 @@ describe("parallel layout is honored", () => {
   });
 
   it("PP lowers per-GPU memory and estimates stages separately", () => {
-    const scene = createRealScene();
+    const scene = { ...createRealScene(), topologyId: "nvidia-cluster-1024" };
     const pp1 = estimateCandidate({
       scene,
       deviceId: "nvidia-h200-sxm-141gb",

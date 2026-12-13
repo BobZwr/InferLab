@@ -8,6 +8,7 @@ const SHORT_NAMES: Record<string, string> = {
   "nvidia-h20-96gb": "H20",
   "huawei-ascend-910b-64gb": "910B 64G",
   "huawei-ascend-910c-128gb": "910C 128G",
+  "huawei-ascend-910c-die-64gb": "910C die 64G",
   "huawei-ascend-950dt-96gb": "950DT 96G",
 };
 
