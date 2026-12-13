@@ -33,6 +33,32 @@ const tooltipPos = ref({ x: 0, y: 0 });
 
 const transform = computed(() => `translate(${tx.value} ${ty.value}) scale(${scale.value})`);
 
+const MIN_SCALE = 1;
+const MAX_SCALE = 8;
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+/** Keep the scaled chart covering the viewBox so panning never reveals blank space. */
+function clampPan(x: number, y: number, zoom: number): { x: number; y: number } {
+  if (zoom <= 1) return { x: 0, y: 0 };
+  // SvgPlot leaves a 20px bottom margin; clamp against the actual content box.
+  const contentHeight = Math.max(1, props.height - 20);
+  return {
+    x: clamp(x, props.width * (1 - zoom), 0),
+    y: clamp(y, props.height - contentHeight * zoom, 0),
+  };
+}
+
+function setView(zoom: number, x: number, y: number): void {
+  const next = clamp(zoom, MIN_SCALE, MAX_SCALE);
+  const pan = clampPan(x, y, next);
+  scale.value = next;
+  tx.value = pan.x;
+  ty.value = pan.y;
+}
+
 function reset(): void {
   scale.value = 1;
   tx.value = 0;
@@ -41,12 +67,14 @@ function reset(): void {
 }
 
 function zoomBy(factor: number): void {
-  const next = Math.min(8, Math.max(0.4, scale.value * factor));
+  const next = clamp(scale.value * factor, MIN_SCALE, MAX_SCALE);
   const cx = props.width / 2;
   const cy = props.height / 2;
-  tx.value = cx - ((cx - tx.value) * next) / scale.value;
-  ty.value = cy - ((cy - ty.value) * next) / scale.value;
-  scale.value = next;
+  setView(
+    next,
+    cx - ((cx - tx.value) * next) / scale.value,
+    cy - ((cy - ty.value) * next) / scale.value,
+  );
 }
 
 function onWheel(event: WheelEvent): void {
@@ -56,10 +84,12 @@ function onWheel(event: WheelEvent): void {
   const px = ((event.clientX - rect.left) / rect.width) * props.width;
   const py = ((event.clientY - rect.top) / rect.height) * props.height;
   const factor = event.deltaY < 0 ? 1.16 : 1 / 1.16;
-  const next = Math.min(8, Math.max(0.4, scale.value * factor));
-  tx.value = px - ((px - tx.value) * next) / scale.value;
-  ty.value = py - ((py - ty.value) * next) / scale.value;
-  scale.value = next;
+  const next = clamp(scale.value * factor, MIN_SCALE, MAX_SCALE);
+  setView(
+    next,
+    px - ((px - tx.value) * next) / scale.value,
+    py - ((py - ty.value) * next) / scale.value,
+  );
 }
 
 function localPoint(event: PointerEvent): { x: number; y: number } {
@@ -77,7 +107,7 @@ function onPointerDown(event: PointerEvent): void {
   if (event.shiftKey) {
     boxStart.value = point;
     box.value = { x: point.x, y: point.y, width: 0, height: 0 };
-  } else {
+  } else if (scale.value > MIN_SCALE) {
     dragging.value = true;
     panStart.value = { x: event.clientX, y: event.clientY, tx: tx.value, ty: ty.value };
     (event.target as Element).setPointerCapture?.(event.pointerId);
@@ -94,8 +124,13 @@ function onPointerMove(event: PointerEvent): void {
       height: Math.abs(point.y - boxStart.value.y),
     };
   } else if (dragging.value && panStart.value) {
-    tx.value = panStart.value.tx + (event.clientX - panStart.value.x);
-    ty.value = panStart.value.ty + (event.clientY - panStart.value.y);
+    const pan = clampPan(
+      panStart.value.tx + (event.clientX - panStart.value.x),
+      panStart.value.ty + (event.clientY - panStart.value.y),
+      scale.value,
+    );
+    tx.value = pan.x;
+    ty.value = pan.y;
   }
   const target = event.target as Element | null;
   const tip = target?.closest?.("[data-tip]")?.getAttribute("data-tip");
@@ -112,12 +147,18 @@ function onPointerUp(event: PointerEvent): void {
     if (box.value.width > 8 && box.value.height > 8) {
       const b = { ...box.value };
       emit("boxselect", b);
-      const nextScale = Math.min(8, Math.max(0.4, Math.min(props.width / b.width, props.height / b.height)));
+      const nextScale = clamp(
+        Math.min(props.width / b.width, props.height / b.height),
+        MIN_SCALE,
+        MAX_SCALE,
+      );
       const cx = b.x + b.width / 2;
       const cy = b.y + b.height / 2;
-      tx.value = props.width / 2 - cx * nextScale;
-      ty.value = props.height / 2 - cy * nextScale;
-      scale.value = nextScale;
+      setView(
+        nextScale,
+        props.width / 2 - cx * nextScale,
+        props.height / 2 - cy * nextScale,
+      );
     }
     box.value = null;
     boxStart.value = null;
@@ -156,8 +197,8 @@ defineExpose({ reset, exportPng });
         <span v-if="subtitle"> · {{ subtitle }}</span>
       </div>
       <div class="actions">
-        <span class="chart-hint">滚轮缩放 · 拖拽平移 · Shift+拖拽框选</span>
-        <button title="缩小" @click="zoomBy(1 / 1.2)">−</button>
+        <span class="chart-hint">滚轮缩放 · 放大后拖拽平移 · Shift+拖拽框选</span>
+        <button title="缩小" :disabled="scale <= 1" @click="zoomBy(1 / 1.2)">−</button>
         <button title="放大" @click="zoomBy(1.2)">＋</button>
         <button title="复位" @click="reset">复位</button>
         <button title="全屏" @click="fullscreen">全屏</button>
@@ -166,6 +207,7 @@ defineExpose({ reset, exportPng });
     </div>
     <div
       class="chart-canvas"
+      :class="{ zoomed: scale > 1 }"
       @wheel="onWheel"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"

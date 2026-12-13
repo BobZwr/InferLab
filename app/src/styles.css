@@ -714,11 +714,15 @@ td.wrap {
   position: relative;
   overflow: hidden;
   touch-action: none;
-  cursor: grab;
+  cursor: crosshair;
   background: var(--panel);
 }
 
-.chart-canvas:active {
+.chart-canvas.zoomed {
+  cursor: grab;
+}
+
+.chart-canvas.zoomed:active {
   cursor: grabbing;
 }
 

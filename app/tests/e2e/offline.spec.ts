@@ -226,6 +226,14 @@ test("chart hover and legend toggle work offline", async ({ page }) => {
   await chart.locator("circle.point-hit").first().hover();
   await expect(chart.locator(".chart-tip-bg")).toBeVisible();
   await expect(chart.locator(".chart-tip-title")).toContainText("TTFT");
+  const svgBox = await chart.locator("svg").boundingBox();
+  if (svgBox) {
+    await page.mouse.move(svgBox.x + svgBox.width / 2, svgBox.y + svgBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(svgBox.x + svgBox.width / 2 + 200, svgBox.y + svgBox.height / 2 + 100);
+    await page.mouse.up();
+  }
+  await expect(chart.locator("svg > g")).toHaveAttribute("transform", "translate(0 0) scale(1)");
   await chart.locator(".chart-legend-item").first().click();
   await expect(chart.locator(".chart-legend-item.off")).toHaveCount(1);
 });
