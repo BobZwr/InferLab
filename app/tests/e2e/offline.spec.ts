@@ -231,20 +231,21 @@ test("chart hover and legend toggle work offline", async ({ page }) => {
   if (svgBox) {
     const cx = svgBox.x + svgBox.width / 2;
     const cy = svgBox.y + svgBox.height / 2;
-    // Right-drag at fit must not move the chart.
+    // Right-drag at fit must not move/zoom the chart.
     await page.mouse.move(cx, cy);
     await page.mouse.down({ button: "right" });
     await page.mouse.move(cx + 120, cy + 60);
     await page.mouse.up({ button: "right" });
-    await expect(chart.locator("svg > g")).toHaveAttribute("transform", "translate(0 0) scale(1)");
-    // Left-drag box-select zooms into the region.
+    await expect(chart.locator("svg > g")).toHaveAttribute("data-zoomed", "false");
+    // Left-drag box-select zooms into the region while keeping axes on screen.
     await page.mouse.move(cx - 120, cy - 70);
     await page.mouse.down();
     await page.mouse.move(cx + 120, cy + 70, { steps: 6 });
     await page.mouse.up();
-    await expect(chart.locator("svg > g")).not.toHaveAttribute("transform", "translate(0 0) scale(1)");
+    await expect(chart.locator("svg > g")).toHaveAttribute("data-zoomed", "true");
+    await expect(chart.locator("svg text").first()).toBeVisible();
     await page.mouse.dblclick(cx, cy);
-    await expect(chart.locator("svg > g")).toHaveAttribute("transform", "translate(0 0) scale(1)");
+    await expect(chart.locator("svg > g")).toHaveAttribute("data-zoomed", "false");
   }
   await chart.locator(".chart-legend-item").first().click();
   await expect(chart.locator(".chart-legend-item.off")).toHaveCount(1);

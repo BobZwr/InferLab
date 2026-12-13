@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, inject, ref, watch } from "vue";
+import { CHART_CONTROLS, type ChartControls } from "./chartControls";
 
 export interface PlotPoint {
   x: number;
@@ -38,6 +39,25 @@ const emit = defineEmits<{ (event: "point", point: PlotPoint): void }>();
 const margin = { left: 62, right: 18, top: 34, bottom: 40 };
 const hidden = ref<Set<string>>(new Set());
 const plotRect = ref<SVGRectElement | null>(null);
+const controls = inject<ChartControls | null>(CHART_CONTROLS, null);
+let chartSequence = 0;
+const clipId = `chart-clip-${++chartSequence}`;
+
+interface Domain {
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+}
+
+const view = ref<Domain | null>(null);
+const box = ref<{ x: number; y: number; width: number; height: number } | null>(null);
+const panning = ref(false);
+const drag = ref<{
+  mode: "box" | "pan";
+  start: { x: number; y: number };
+  view: Domain;
+} | null>(null);
 
 interface HoverLine {
   label: string;
@@ -95,7 +115,7 @@ function ty(value: number): number {
   return props.yLog ? Math.log10(Math.max(1e-12, value)) : value;
 }
 
-const domain = computed(() => {
+const baseDomain = computed<Domain>(() => {
   const xs = points.value.map((point) => tx(point.x)).filter(Number.isFinite);
   const ys = points.value.map((point) => ty(point.y)).filter(Number.isFinite);
   let xMin = xs.length ? Math.min(...xs) : 0;
@@ -121,6 +141,92 @@ const domain = computed(() => {
     yMax: yMax + yPad,
   };
 });
+
+function clampDomain(next: Domain): Domain {
+  const base = baseDomain.value;
+  const minSpanX = Math.max((base.xMax - base.xMin) / 200, 1e-9);
+  const minSpanY = Math.max((base.yMax - base.yMin) / 200, 1e-9);
+  let xMin = Math.max(base.xMin, Math.min(next.xMin, base.xMax - minSpanX));
+  let xMax = Math.min(base.xMax, Math.max(next.xMax, xMin + minSpanX));
+  let yMin = Math.max(base.yMin, Math.min(next.yMin, base.yMax - minSpanY));
+  let yMax = Math.min(base.yMax, Math.max(next.yMax, yMin + minSpanY));
+  if (xMax - xMin >= base.xMax - base.xMin - 1e-9) {
+    xMin = base.xMin;
+    xMax = base.xMax;
+  }
+  if (yMax - yMin >= base.yMax - base.yMin - 1e-9) {
+    yMin = base.yMin;
+    yMax = base.yMax;
+  }
+  return { xMin, xMax, yMin, yMax };
+}
+
+const domain = computed<Domain>(() =>
+  view.value ? clampDomain(view.value) : baseDomain.value,
+);
+const zoomed = computed(() => view.value !== null);
+
+function setView(next: Domain | null): void {
+  if (!next) {
+    view.value = null;
+    return;
+  }
+  const clamped = clampDomain(next);
+  const base = baseDomain.value;
+  const sameAsBase =
+    Math.abs(clamped.xMin - base.xMin) < 1e-9 &&
+    Math.abs(clamped.xMax - base.xMax) < 1e-9 &&
+    Math.abs(clamped.yMin - base.yMin) < 1e-9 &&
+    Math.abs(clamped.yMax - base.yMax) < 1e-9;
+  view.value = sameAsBase ? null : clamped;
+}
+
+function resetView(): void {
+  view.value = null;
+  box.value = null;
+  drag.value = null;
+  panning.value = false;
+  hovered.value = null;
+}
+
+function zoomBy(factor: number): void {
+  const current = domain.value;
+  const spanX = current.xMax - current.xMin;
+  const spanY = current.yMax - current.yMin;
+  const newSpanX = spanX / factor;
+  const newSpanY = spanY / factor;
+  const cx = (current.xMin + current.xMax) / 2;
+  const cy = (current.yMin + current.yMax) / 2;
+  setView({
+    xMin: cx - newSpanX / 2,
+    xMax: cx + newSpanX / 2,
+    yMin: cy - newSpanY / 2,
+    yMax: cy + newSpanY / 2,
+  });
+}
+
+if (controls) {
+  controls.zoomBy = zoomBy;
+  controls.reset = resetView;
+}
+
+watch(
+  [zoomed, panning],
+  () => {
+    if (!controls) return;
+    controls.zoomed = zoomed.value;
+    controls.panning = panning.value;
+  },
+  { immediate: true },
+);
+
+watch(
+  baseDomain,
+  () => {
+    resetView();
+  },
+  { deep: true },
+);
 
 const plotWidth = computed(() => props.width - margin.left - margin.right);
 const plotHeight = computed(() => props.height - margin.top - margin.bottom);
@@ -180,6 +286,125 @@ function clearHover(): void {
   hovered.value = null;
 }
 
+function localPoint(event: PointerEvent | WheelEvent): { x: number; y: number } {
+  const svg = plotRect.value?.ownerSVGElement;
+  const rect = svg?.getBoundingClientRect();
+  if (!rect) return { x: 0, y: 0 };
+  return {
+    x: ((event.clientX - rect.left) / Math.max(1, rect.width)) * props.width,
+    y: ((event.clientY - rect.top) / Math.max(1, rect.height)) * props.height,
+  };
+}
+
+function insidePlot(point: { x: number; y: number }): boolean {
+  return (
+    point.x >= margin.left &&
+    point.x <= margin.left + plotWidth.value &&
+    point.y >= margin.top &&
+    point.y <= margin.top + plotHeight.value
+  );
+}
+
+function onWheel(event: WheelEvent): void {
+  const point = localPoint(event);
+  if (!insidePlot(point)) return;
+  event.preventDefault();
+  const ratioX = (point.x - margin.left) / Math.max(1, plotWidth.value);
+  const ratioY = (point.y - margin.top) / Math.max(1, plotHeight.value);
+  const current = domain.value;
+  const spanX = current.xMax - current.xMin;
+  const spanY = current.yMax - current.yMin;
+  const factor = event.deltaY < 0 ? 1.2 : 1 / 1.2;
+  const nextSpanX = spanX / factor;
+  const nextSpanY = spanY / factor;
+  const anchorX = current.xMin + ratioX * spanX;
+  const anchorY = current.yMax - ratioY * spanY;
+  setView({
+    xMin: anchorX - ratioX * nextSpanX,
+    xMax: anchorX + (1 - ratioX) * nextSpanX,
+    yMin: anchorY - (1 - ratioY) * nextSpanY,
+    yMax: anchorY + ratioY * nextSpanY,
+  });
+  clearHover();
+}
+
+function onPointerDown(event: PointerEvent): void {
+  const point = localPoint(event);
+  if (!insidePlot(point)) return;
+  if (event.button === 0) {
+    drag.value = { mode: "box", start: point, view: domain.value };
+    box.value = { x: point.x, y: point.y, width: 0, height: 0 };
+    (event.currentTarget as Element).setPointerCapture?.(event.pointerId);
+  } else if (event.button === 2 && zoomed.value) {
+    drag.value = { mode: "pan", start: point, view: domain.value };
+    panning.value = true;
+    clearHover();
+    (event.currentTarget as Element).setPointerCapture?.(event.pointerId);
+  }
+}
+
+function onPointerMove(event: PointerEvent): void {
+  if (!drag.value) {
+    onHover(event);
+    return;
+  }
+  const point = localPoint(event);
+  if (drag.value.mode === "box") {
+    const start = drag.value.start;
+    box.value = {
+      x: Math.min(start.x, point.x),
+      y: Math.min(start.y, point.y),
+      width: Math.abs(point.x - start.x),
+      height: Math.abs(point.y - start.y),
+    };
+    clearHover();
+    return;
+  }
+  const start = drag.value;
+  const spanX = start.view.xMax - start.view.xMin;
+  const spanY = start.view.yMax - start.view.yMin;
+  const dx = ((point.x - start.start.x) / Math.max(1, plotWidth.value)) * spanX;
+  const dy = ((point.y - start.start.y) / Math.max(1, plotHeight.value)) * spanY;
+  setView({
+    xMin: start.view.xMin - dx,
+    xMax: start.view.xMax - dx,
+    yMin: start.view.yMin + dy,
+    yMax: start.view.yMax + dy,
+  });
+  clearHover();
+}
+
+function onPointerUp(event: PointerEvent): void {
+  const current = drag.value;
+  if (current?.mode === "box" && box.value) {
+    const b = box.value;
+    if (b.width > 6 && b.height > 6) {
+      const d = current.view;
+      const spanX = d.xMax - d.xMin;
+      const spanY = d.yMax - d.yMin;
+      const x1 = d.xMin + ((b.x - margin.left) / Math.max(1, plotWidth.value)) * spanX;
+      const x2 = d.xMin + ((b.x + b.width - margin.left) / Math.max(1, plotWidth.value)) * spanX;
+      const yTop = d.yMax - ((b.y - margin.top) / Math.max(1, plotHeight.value)) * spanY;
+      const yBottom =
+        d.yMax - ((b.y + b.height - margin.top) / Math.max(1, plotHeight.value)) * spanY;
+      setView({
+        xMin: Math.min(x1, x2),
+        xMax: Math.max(x1, x2),
+        yMin: Math.min(yTop, yBottom),
+        yMax: Math.max(yTop, yBottom),
+      });
+    }
+  }
+  box.value = null;
+  drag.value = null;
+  panning.value = false;
+  try {
+    (event.currentTarget as Element).releasePointerCapture?.(event.pointerId);
+  } catch {
+    // ignore
+  }
+}
+
 function onHover(event: PointerEvent): void {
   if (event.buttons !== 0) {
     clearHover();
@@ -197,10 +422,17 @@ function onHover(event: PointerEvent): void {
     return;
   }
   const px = margin.left + ((event.clientX - rect.left) / Math.max(1, rect.width)) * plotWidth.value;
+  const left = margin.left;
+  const right = margin.left + plotWidth.value;
+  const top = margin.top;
+  const bottom = margin.top + plotHeight.value;
   let best: { series: PlotSeries; point: PlotPoint; distance: number } | null = null;
   for (const series of visibleSeries.value) {
     for (const point of series.points) {
-      const distance = Math.abs(sx(point.x) - px);
+      const pxPoint = sx(point.x);
+      const pyPoint = sy(point.y);
+      if (pxPoint < left || pxPoint > right || pyPoint < top || pyPoint > bottom) continue;
+      const distance = Math.abs(pxPoint - px);
       if (!best || distance < best.distance) best = { series, point, distance };
     }
   }
@@ -215,6 +447,8 @@ function onHover(event: PointerEvent): void {
   for (const series of visibleSeries.value) {
     const point = series.points.find((item) => item.x === x);
     if (!point) continue;
+    const pyPoint = sy(point.y);
+    if (pyPoint < top || pyPoint > bottom) continue;
     lines.push({ label: series.label, color: series.color, value: yFmt.value(point.y) });
     hits.push({ x: point.x, y: point.y, color: series.color });
   }
@@ -252,7 +486,20 @@ function onHover(event: PointerEvent): void {
 </script>
 
 <template>
-  <g @pointermove="onHover" @pointerleave="clearHover">
+  <g
+    :data-zoomed="zoomed ? 'true' : 'false'"
+    @pointermove="onPointerMove"
+    @pointerdown="onPointerDown"
+    @pointerup="onPointerUp"
+    @pointercancel="onPointerUp"
+    @pointerleave="clearHover"
+    @wheel="onWheel"
+  >
+    <defs>
+      <clipPath :id="clipId">
+        <rect :x="margin.left" :y="margin.top" :width="plotWidth" :height="plotHeight" />
+      </clipPath>
+    </defs>
     <rect
       ref="plotRect"
       :x="margin.left"
@@ -310,50 +557,64 @@ function onHover(event: PointerEvent): void {
       <line x1="0" x2="14" y1="-3" y2="-3" :stroke="item.color" stroke-width="2" :stroke-dasharray="item.kind === 'dashed' ? '4 3' : undefined" />
       <text x="19" y="0">{{ item.label }}</text>
     </g>
-    <polyline
-      v-for="series in visibleSeries.filter((item) => item.kind !== 'scatter')"
-      :key="`line-${series.id}`"
-      :points="linePoints(series)"
-      fill="none"
-      :stroke="series.color"
-      :stroke-width="series.kind === 'dashed' ? 1.4 : 2"
-      :stroke-dasharray="series.kind === 'dashed' ? '5 4' : undefined"
-      stroke-linejoin="round"
-    />
-    <g v-for="series in visibleSeries.filter((item) => item.kind === 'scatter')" :key="`scatter-${series.id}`">
-      <g v-for="(point, index) in series.points" :key="`${series.id}-${point.id ?? index}`">
-        <circle
-          v-if="point.selected"
-          class="point"
-          :cx="sx(point.x)"
-          :cy="sy(point.y)"
-          r="9"
-          fill="none"
-          :stroke="series.color"
-          stroke-width="2"
-          pointer-events="none"
-        />
-        <circle
-          :cx="sx(point.x)"
-          :cy="sy(point.y)"
-          r="10"
-          fill="transparent"
-          class="point-hit"
-          @click="emit('point', point)"
-        />
-        <circle
-          class="point"
-          :cx="sx(point.x)"
-          :cy="sy(point.y)"
-          :r="point.selected ? 5.5 : 4"
-          :fill="series.color"
-          stroke="var(--panel)"
-          stroke-width="1.5"
-          :opacity="point.opacity ?? 1"
-          pointer-events="none"
-        />
+    <g :clip-path="`url(#${clipId})`">
+      <polyline
+        v-for="series in visibleSeries.filter((item) => item.kind !== 'scatter')"
+        :key="`line-${series.id}`"
+        :points="linePoints(series)"
+        fill="none"
+        :stroke="series.color"
+        :stroke-width="series.kind === 'dashed' ? 1.4 : 2"
+        :stroke-dasharray="series.kind === 'dashed' ? '5 4' : undefined"
+        stroke-linejoin="round"
+      />
+      <g v-for="series in visibleSeries.filter((item) => item.kind === 'scatter')" :key="`scatter-${series.id}`">
+        <g v-for="(point, index) in series.points" :key="`${series.id}-${point.id ?? index}`">
+          <circle
+            v-if="point.selected"
+            class="point"
+            :cx="sx(point.x)"
+            :cy="sy(point.y)"
+            r="9"
+            fill="none"
+            :stroke="series.color"
+            stroke-width="2"
+            pointer-events="none"
+          />
+          <circle
+            :cx="sx(point.x)"
+            :cy="sy(point.y)"
+            r="10"
+            fill="transparent"
+            class="point-hit"
+            @click="emit('point', point)"
+          />
+          <circle
+            class="point"
+            :cx="sx(point.x)"
+            :cy="sy(point.y)"
+            :r="point.selected ? 5.5 : 4"
+            :fill="series.color"
+            stroke="var(--panel)"
+            stroke-width="1.5"
+            :opacity="point.opacity ?? 1"
+            pointer-events="none"
+          />
+        </g>
       </g>
     </g>
+    <rect
+      v-if="box"
+      class="select-box"
+      :x="box.x"
+      :y="box.y"
+      :width="box.width"
+      :height="box.height"
+      fill="rgba(54,94,233,.12)"
+      stroke="var(--blue)"
+      stroke-dasharray="4 3"
+      pointer-events="none"
+    />
     <g v-if="hovered" pointer-events="none">
       <line
         class="chart-crosshair"
