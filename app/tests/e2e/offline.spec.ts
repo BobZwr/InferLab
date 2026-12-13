@@ -226,14 +226,26 @@ test("chart hover and legend toggle work offline", async ({ page }) => {
   await chart.locator("circle.point-hit").first().hover();
   await expect(chart.locator(".chart-tip-bg")).toBeVisible();
   await expect(chart.locator(".chart-tip-title")).toContainText("TTFT");
+  await chart.scrollIntoViewIfNeeded();
   const svgBox = await chart.locator("svg").boundingBox();
   if (svgBox) {
-    await page.mouse.move(svgBox.x + svgBox.width / 2, svgBox.y + svgBox.height / 2);
+    const cx = svgBox.x + svgBox.width / 2;
+    const cy = svgBox.y + svgBox.height / 2;
+    // Right-drag at fit must not move the chart.
+    await page.mouse.move(cx, cy);
+    await page.mouse.down({ button: "right" });
+    await page.mouse.move(cx + 120, cy + 60);
+    await page.mouse.up({ button: "right" });
+    await expect(chart.locator("svg > g")).toHaveAttribute("transform", "translate(0 0) scale(1)");
+    // Left-drag box-select zooms into the region.
+    await page.mouse.move(cx - 120, cy - 70);
     await page.mouse.down();
-    await page.mouse.move(svgBox.x + svgBox.width / 2 + 200, svgBox.y + svgBox.height / 2 + 100);
+    await page.mouse.move(cx + 120, cy + 70, { steps: 6 });
     await page.mouse.up();
+    await expect(chart.locator("svg > g")).not.toHaveAttribute("transform", "translate(0 0) scale(1)");
+    await page.mouse.dblclick(cx, cy);
+    await expect(chart.locator("svg > g")).toHaveAttribute("transform", "translate(0 0) scale(1)");
   }
-  await expect(chart.locator("svg > g")).toHaveAttribute("transform", "translate(0 0) scale(1)");
   await chart.locator(".chart-legend-item").first().click();
   await expect(chart.locator(".chart-legend-item.off")).toHaveCount(1);
 });

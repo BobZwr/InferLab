@@ -718,11 +718,7 @@ td.wrap {
   background: var(--panel);
 }
 
-.chart-canvas.zoomed {
-  cursor: grab;
-}
-
-.chart-canvas.zoomed:active {
+.chart-canvas.panning {
   cursor: grabbing;
 }
 

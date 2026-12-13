@@ -104,7 +104,7 @@ function localPoint(event: PointerEvent): { x: number; y: number } {
 function onPointerDown(event: PointerEvent): void {
   if (event.button !== 0 && event.button !== 2) return;
   const point = localPoint(event);
-  if (event.shiftKey) {
+  if (event.button === 0) {
     boxStart.value = point;
     box.value = { x: point.x, y: point.y, width: 0, height: 0 };
   } else if (scale.value > MIN_SCALE) {
@@ -147,17 +147,19 @@ function onPointerUp(event: PointerEvent): void {
     if (box.value.width > 8 && box.value.height > 8) {
       const b = { ...box.value };
       emit("boxselect", b);
+      // The box is drawn in viewBox coordinates on top of the current view, so
+      // scale it relative to the existing zoom/pan rather than the raw viewBox.
       const nextScale = clamp(
-        Math.min(props.width / b.width, props.height / b.height),
+        scale.value * Math.min(props.width / b.width, props.height / b.height),
         MIN_SCALE,
         MAX_SCALE,
       );
-      const cx = b.x + b.width / 2;
-      const cy = b.y + b.height / 2;
+      const contentCx = (b.x + b.width / 2 - tx.value) / scale.value;
+      const contentCy = (b.y + b.height / 2 - ty.value) / scale.value;
       setView(
         nextScale,
-        props.width / 2 - cx * nextScale,
-        props.height / 2 - cy * nextScale,
+        props.width / 2 - contentCx * nextScale,
+        props.height / 2 - contentCy * nextScale,
       );
     }
     box.value = null;
@@ -197,7 +199,7 @@ defineExpose({ reset, exportPng });
         <span v-if="subtitle"> · {{ subtitle }}</span>
       </div>
       <div class="actions">
-        <span class="chart-hint">滚轮缩放 · 放大后拖拽平移 · Shift+拖拽框选</span>
+        <span class="chart-hint">滚轮缩放 · 左键框选 · 放大后右键平移</span>
         <button title="缩小" :disabled="scale <= 1" @click="zoomBy(1 / 1.2)">−</button>
         <button title="放大" @click="zoomBy(1.2)">＋</button>
         <button title="复位" @click="reset">复位</button>
@@ -207,7 +209,7 @@ defineExpose({ reset, exportPng });
     </div>
     <div
       class="chart-canvas"
-      :class="{ zoomed: scale > 1 }"
+      :class="{ panning: dragging }"
       @wheel="onWheel"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
