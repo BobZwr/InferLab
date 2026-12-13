@@ -6,7 +6,7 @@ InferLab 是一个可复算、离线运行的大模型推理部署估算器。�
 
 ![总览与帕累托](docs/assets/overview.png)
 
-> 默认场景：DeepSeek-V4.1-Flash + H100/H200/B200，官方 FP8/FP4 精度，TP8/DP4/EP32、32 卡容量基线，预期模式，`assumed-v1` 效率档。图中的 TTFT/TPOT/显存都可以继续下钻到算子和公式。
+> 默认场景：DeepSeek-V4.1-Flash **W8A8（INT8）** + Ascend 910C 128GB，Atlas 900 A3，**TP4 / DP4 / EP8，16 卡**，预期模式，`assumed-v1` 效率档。EP8 对齐 A3 的 8 NPU 域，避免跨域专家通信；910C 当前仍是 `estimated` SKU。
 
 | 可估算模型 | 硬件 | 测试 | 离线产物 |
 |---:|---:|---:|---:|
@@ -182,7 +182,9 @@ npm run build:offline
 
 不再提供自由组合的输入精度。每个模型只列出 config 声明的方案，切换模型时自动套用：
 
-- **DeepSeek-V4.1-Flash**：只提供官方 `quantization_config` 一个方案：FP8 block W8A8 + dynamic activation、routed experts FP4、KV cache FP4；H100/H200 没有 FP4 路径时会明确回退到 FP8。这里的 W8A8 指官方 FP8 方案，不是独立 INT8 checkpoint。
+- **DeepSeek-V4.1-Flash**：提供两个口径。
+  - `official-fp8-fp4`（官方）：FP8 block W8A8 + dynamic activation、routed experts FP4、KV cache FP4；H100/H200 没有 FP4 路径时回退到 FP8。这里的 W8A8 指官方 FP8 方案，不是独立 INT8 checkpoint。
+  - `w8a8-int8`（部署对照，默认）：权重/激活/专家 INT8，KV/Q/线性层 BF16；用于无 FP8 路径的设备（如 Atlas A3 / 910C），不是官方发布的权重。
 - **Qwen3.5-27B / 35B-A3B / 397B-A17B / Qwen4-35B-A3B**：官方权重为 BF16，没有声明其他量化版本，因此只提供 BF16。
 - `expert` 只作用于 routed experts；router 和 shared experts 仍按 `w/a` 计费。
 
@@ -190,6 +192,7 @@ npm run build:offline
 
 | 预置 | 精度 | 说明 |
 |---|---|---|
+| **W8A8 · Atlas A3（默认）** | `w/a/expert = INT8`，`kv/q/linear = BF16` | Ascend 910C 128GB；TP4/PP1/DP4/EP8，16 卡；910C 为 `estimated` SKU |
 | 官方原生 FP8/FP4 | `w/a = FP8`，`expert/kv = FP4`，`q/linear = BF16` | 对应官方 `quantization_config`；TP8 / PP1 / DP4 / EP32，32 卡；H100/H200 的 FP4 回退到 FP8 |
 
 入口：顶部“更多”、资产管理页“预置场景”、场景配置 → 模型与精度。

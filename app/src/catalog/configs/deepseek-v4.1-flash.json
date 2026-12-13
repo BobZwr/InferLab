@@ -85,11 +85,25 @@
         "linear": "BF16",
         "expert": "FP4"
       }
+    },
+    {
+      "id": "w8a8-int8",
+      "label": "W8A8（INT8 部署口径）",
+      "description": "非官方 checkpoint：权重/激活/专家 INT8，KV/Q/线性层 BF16；用于无 FP8 路径的设备（如 Atlas A3 / 910C）做部署对照。",
+      "precision": {
+        "w": "INT8",
+        "a": "INT8",
+        "q": "BF16",
+        "kv": "BF16",
+        "linear": "BF16",
+        "expert": "INT8"
+      }
     }
   ],
   "notes": [
     "官方 config.json（text_config）已核对；这是 DeepSeek-V4.1-Flash 的近似架构映射。",
     "官方 quantization_config：FP8 block W8A8（32×32）、dynamic activation、routed experts FP4、KV cache FP4；这是唯一的官方精度方案，W8A8 指其中的 FP8 W8A8，不是独立 INT8 checkpoint。",
+    "precisionOptions 第二项 w8a8-int8 是部署对照口径，不是官方发布的 INT8 checkpoint；默认 Atlas A3 场景使用它以匹配 910C 的可执行精度。",
     "Engram 查表已按 Host DDR proxy 接入主账；DSA/CSA indexer、视觉塔、hc_mult 仍未进入成本路径，当前按 MLA-like + window=128 代理。",
     "3 层 MTP 已识别；投机解码由运行时 draftSteps/接受率代理，不等同于 EAGLE-3 树验证成本。"
   ],

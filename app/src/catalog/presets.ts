@@ -2,8 +2,12 @@ import type { Scene } from "../schema/types";
 import { MODELS } from "./models";
 import { precisionOptionsFor } from "./precisions";
 
+export type ScenarioPresetId =
+  | "deepseek-v4.1-flash-w8a8"
+  | "deepseek-v4.1-flash-official";
+
 export interface ScenarioPreset {
-  id: "deepseek-v4.1-flash-official";
+  id: ScenarioPresetId;
   name: string;
   description: string;
 }
@@ -11,8 +15,16 @@ export interface ScenarioPreset {
 const DEEPSEEK_OPTIONS = precisionOptionsFor(MODELS["deepseek-v4.1-flash"]);
 const OFFICIAL =
   DEEPSEEK_OPTIONS.find((option) => option.id === "official-fp8-fp4") ?? DEEPSEEK_OPTIONS[0];
+const W8A8 =
+  DEEPSEEK_OPTIONS.find((option) => option.id === "w8a8-int8") ?? OFFICIAL;
 
 export const SCENARIO_PRESETS: ScenarioPreset[] = [
+  {
+    id: "deepseek-v4.1-flash-w8a8",
+    name: "DeepSeek-V4.1-Flash · W8A8 · Atlas A3 · TP4/DP4",
+    description:
+      "默认场景：官方架构 + W8A8（INT8）部署口径，Ascend 910C 128GB，Atlas 900 A3，TP4/DP4/EP8，16 卡。EP8 对齐 A3 的 8 NPU 域，避免跨域专家通信。",
+  },
   {
     id: "deepseek-v4.1-flash-official",
     name: "DeepSeek-V4.1-Flash · 官方原生 FP8/FP4",
@@ -21,8 +33,42 @@ export const SCENARIO_PRESETS: ScenarioPreset[] = [
   },
 ];
 
-export function buildPreset(id: ScenarioPreset["id"], base: Scene): Scene {
-  void id;
+export function buildPreset(id: ScenarioPresetId, base: Scene): Scene {
+  if (id === "deepseek-v4.1-flash-w8a8") {
+    return {
+      ...base,
+      modelId: "deepseek-v4.1-flash",
+      devices: ["huawei-ascend-910c-128gb"],
+      topologyId: "huawei-atlas-900-a3",
+      mode: "expected",
+      efficiencyId: "assumed-v1",
+      precision: { ...(W8A8?.precision ?? base.precision) },
+      parallel: { tp: 4, pp: 1, dp: 4, pcp: 1, dcp: 1, ep: 8 },
+      workload: { prompt: 2048, output: 256, batchPerReplica: 1, arrivalRps: 0.1 },
+      runtime: {
+        ...base.runtime,
+        blockTokens: 16,
+        prefixTokens: 0,
+        chunkTokens: 512,
+        firstToken: "P",
+        offloadTokens: 0,
+        continuous: true,
+        draftSteps: 0,
+        draftAcceptance: 0,
+      },
+      slo: { ttftP99Ms: 10_000, itlP99Ms: 80, e2eP99Ms: null },
+      pd: {
+        ...base.pd,
+        mode: "split",
+        budget: 384,
+        initialP: 192,
+        pDeviceId: "huawei-ascend-910c-128gb",
+        dDeviceId: "huawei-ascend-910c-128gb",
+        linkGBs: 25,
+        setupUs: 10,
+      },
+    };
+  }
   return {
     ...base,
     modelId: "deepseek-v4.1-flash",

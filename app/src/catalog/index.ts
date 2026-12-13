@@ -5,53 +5,20 @@ import { MODELS, getModel, listModels } from "./models";
 export { PENDING_MODELS } from "./models";
 import { TOPOLOGIES, getTopology, listTopologies } from "./topologies";
 import { EFFICIENCIES, getEfficiency } from "./profiles";
-import { BF16_PRECISION, precisionOptionsFor } from "./precisions";
+import { buildPreset } from "./presets";
 export { SCENARIO_PRESETS, buildPreset } from "./presets";
 export { precisionOptionsFor, declaredPrecisionFor } from "./precisions";
 
 export { DEVICES, MODELS, TOPOLOGIES, EFFICIENCIES };
 export { getDevice, getModel, getTopology, getEfficiency, listDevices, listModels, listTopologies };
 
-const DEFAULT_PRECISION =
-  precisionOptionsFor(MODELS["deepseek-v4.1-flash"])[0]?.precision ?? BF16_PRECISION;
-
 export function createSmokeScene(): Scene {
   return createDefaultScene();
 }
 
+/** Default demo scene: DeepSeek-V4.1-Flash W8A8 on Atlas 900 A3, TP4/DP4/EP8. */
 export function createRealScene(): Scene {
-  return {
-    schemaVersion: 1,
-    modelId: "deepseek-v4.1-flash",
-    devices: ["nvidia-h100-sxm-80gb", "nvidia-h200-sxm-141gb", "nvidia-b200-sxm-192gb"],
-    topologyId: "nvidia-cluster-1024",
-    mode: "expected",
-    efficiencyId: "assumed-v1",
-    precision: { ...DEFAULT_PRECISION },
-    parallel: { tp: 8, pp: 1, dp: 4, pcp: 1, dcp: 1, ep: 32 },
-    workload: { prompt: 2048, output: 256, batchPerReplica: 1, arrivalRps: 0.1 },
-    runtime: {
-      blockTokens: 16,
-      prefixTokens: 0,
-      chunkTokens: 512,
-      firstToken: "P",
-      offloadTokens: 0,
-      continuous: true,
-      draftSteps: 0,
-      draftAcceptance: 0,
-    },
-    slo: { ttftP99Ms: 10_000, itlP99Ms: 80, e2eP99Ms: null },
-    pd: {
-      mode: "split",
-      budget: 1024,
-      initialP: 512,
-      pDeviceId: "nvidia-h200-sxm-141gb",
-      dDeviceId: "nvidia-b200-sxm-192gb",
-      linkGBs: 50,
-      setupUs: 10,
-    },
-    seed: 42,
-  };
+  return buildPreset("deepseek-v4.1-flash-w8a8", createDefaultScene());
 }
 
 export function createUiScene(): Scene {

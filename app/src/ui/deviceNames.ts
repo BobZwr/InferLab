@@ -6,6 +6,9 @@ const SHORT_NAMES: Record<string, string> = {
   "nvidia-l40s-48gb": "L40S",
   "nvidia-rtx-4090-24gb": "RTX 4090",
   "nvidia-h20-96gb": "H20",
+  "huawei-ascend-910b-64gb": "910B 64G",
+  "huawei-ascend-910c-128gb": "910C 128G",
+  "huawei-ascend-950dt-96gb": "950DT 96G",
 };
 
 export function shortDeviceName(id: string): string {

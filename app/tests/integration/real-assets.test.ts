@@ -41,7 +41,10 @@ describe("real assets", () => {
 
   it("builds the DeepSeek-V4.1 official precision preset", () => {
     const model = getModel("deepseek-v4.1-flash");
-    expect(model?.precisionOptions?.map((option) => option.id)).toEqual(["official-fp8-fp4"]);
+    expect(model?.precisionOptions?.map((option) => option.id)).toEqual([
+      "official-fp8-fp4",
+      "w8a8-int8",
+    ]);
     const official = buildPreset("deepseek-v4.1-flash-official", createRealScene());
     expect(official.modelId).toBe("deepseek-v4.1-flash");
     expect(official.precision.w).toBe("FP8");
@@ -63,7 +66,7 @@ describe("real assets", () => {
     const scene = createRealScene();
     expect(validateSceneCatalog(scene)).toEqual([]);
 
-    const missing = { ...scene, devices: ["nvidia-h100-sxm-80gb", "missing-device"] };
+    const missing = { ...scene, devices: ["huawei-ascend-910c-128gb", "missing-device"] };
     expect(
       validateSceneCatalog(missing).some((item) => item.code === "E_DEVICE_NOT_FOUND"),
     ).toBe(true);
@@ -77,22 +80,28 @@ describe("real assets", () => {
     ).toBe(true);
   });
 
-  it("loads the default DeepSeek-V4.1 + NVIDIA scene", () => {
+  it("loads the default DeepSeek-V4.1 W8A8 + Atlas A3 scene", () => {
     const scene = createRealScene();
     const model = getModel(scene.modelId);
     expect(model?.numLayers).toBe(40);
     expect(model?.hidden).toBe(5120);
-    expect(scene.precision).toEqual(model?.precisionOptions?.[0]?.precision);
-    expect(scene.precision.w).toBe("FP8");
-    expect(scene.precision.expert).toBe("FP4");
-    expect(scene.precision.kv).toBe("FP4");
-    expect(getDevice(scene.devices[0])?.memoryLabel).toBe("80 GB");
+    expect(scene.precision).toEqual(
+      model?.precisionOptions?.find((option) => option.id === "w8a8-int8")?.precision,
+    );
+    expect(scene.precision.w).toBe("INT8");
+    expect(scene.precision.expert).toBe("INT8");
+    expect(scene.precision.kv).toBe("BF16");
+    expect(scene.devices).toEqual(["huawei-ascend-910c-128gb"]);
+    expect(scene.topologyId).toBe("huawei-atlas-900-a3");
+    expect(scene.parallel).toMatchObject({ tp: 4, pp: 1, dp: 4, ep: 8 });
+    expect(getDevice(scene.devices[0])?.memoryLabel).toBe("128 GB");
     const candidate = estimateCandidate({ scene, deviceId: scene.devices[0] });
     expect(candidate.status).not.toBe("INVALID");
     expect(candidate.status).not.toBe("UNKNOWN");
+    expect(candidate.status).not.toBe("OOM");
     expect(candidate.opCosts.length).toBeGreaterThan(100);
     expect(candidate.peakBytes).not.toBeNull();
-    expect(candidate.peakBytes!).toBeLessThan(80e9);
+    expect(candidate.peakBytes!).toBeLessThan(128e9);
   }, 30000);
 
   it("models Qwen4 hybrid attention with linear and full layers", () => {
@@ -235,7 +244,11 @@ describe("real assets", () => {
   });
 
   it("scans the three real devices", () => {
-    const scene = createRealScene();
+    const scene = {
+      ...createRealScene(),
+      devices: ["nvidia-h100-sxm-80gb", "nvidia-h200-sxm-141gb", "nvidia-b200-sxm-192gb"],
+      topologyId: "nvidia-cluster-1024",
+    };
     const result = scanScene(scene, { maxCandidates: 9 });
     expect(result.candidates.length).toBeGreaterThan(0);
     const devices = new Set(result.candidates.map((candidate) => candidate.deviceId));

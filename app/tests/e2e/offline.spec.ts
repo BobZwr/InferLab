@@ -160,7 +160,7 @@ test("switches model and hardware from the chart data-source bar", async ({ page
   await page.locator(".source-pop").getByRole("button", { name: "A100 SXM" }).click();
   await page.locator(".workspace-bar").getByRole("button", { name: "应用并重算" }).click();
   await expect(page.locator(".status-pill")).toContainText("已完成", { timeout: 30_000 });
-  await expect(page.locator(".workspace-bar summary")).toContainText("硬件 4/");
+  await expect(page.locator(".workspace-bar summary")).toContainText("硬件 2/");
 });
 
 test("applies the DeepSeek official preset and exposes Qwen3.5 models", async ({ page }) => {
@@ -172,7 +172,10 @@ test("applies the DeepSeek official preset and exposes Qwen3.5 models", async ({
   expect(labels).toEqual(
     expect.arrayContaining(["Qwen3.5-27B", "Qwen3.5-35B-A3B", "Qwen3.5-397B-A17B"]),
   );
-  expect(await precision.locator("option").allTextContents()).toEqual(["官方原生 FP8/FP4"]);
+  expect(await precision.locator("option").allTextContents()).toEqual([
+    "官方原生 FP8/FP4",
+    "W8A8（INT8 部署口径）",
+  ]);
 
   await page.locator("details.menu summary").click();
   await page.getByRole("button", { name: "V4.1-Flash · 官方原生 FP8/FP4" }).click();
