@@ -12,6 +12,8 @@ InferLab 是一个可复算、离线运行的大模型推理部署估算器。�
 |---:|---:|---:|---:|
 | 5 + 2 待补 config | 11 台（8 datasheet / 3 estimated） | 81 tests · 10 E2E | 单文件约 1.6 MB |
 
+> 想先理解这个单文件 HTML 的结构、页面、交互和调试方式？见 [docs/HTML_APP_GUIDE.md](docs/HTML_APP_GUIDE.md)。
+
 ## 目录
 
 - [为什么是 InferLab](#为什么是-inferlab)
@@ -307,6 +309,7 @@ E2E 覆盖：全页导航、搜索因素、图表数据源切换、官方 FP8/FP
 │  └─ tests/            fixtures、unit、integration、e2e
 ├─ docs/
 │  ├─ HARDWARE.md       硬件来源、折算与校准状态
+│  ├─ HTML_APP_GUIDE.md 单文件 HTML 应用解读
 │  └─ assets/           README 截图
 ```
 
