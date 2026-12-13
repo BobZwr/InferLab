@@ -25,10 +25,13 @@ function loadScene(): Scene {
   try {
     if (typeof localStorage !== "undefined") {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) return parseScene(JSON.parse(raw));
+      if (raw) {
+        const parsed = parseScene(JSON.parse(raw));
+        if (validateSceneCatalog(parsed).length === 0) return parsed;
+      }
     }
   } catch {
-    // Storage may be unavailable; fall through to the demo scene.
+    // Storage may be unavailable or the stored scene may be stale; fall through.
   }
   return createRealScene();
 }

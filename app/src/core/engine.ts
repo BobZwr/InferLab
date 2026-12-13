@@ -18,7 +18,7 @@ import { reason } from "../schema/types";
 import { ErrorCodes, EstimatorError, asReason } from "../schema/errors";
 import { hashObject } from "../schema/hash";
 import { EFFICIENCIES, getDevice, getEfficiency, getModel, getTopology } from "../catalog";
-import { compileModel } from "./ir/compile";
+import { compileModel, attentionKindAt } from "./ir/compile";
 import { buildPlacement, worldSize, type Placement } from "./placement/ranks";
 import { resolvePrecision, averageBytesPerElement } from "./ir/shapes";
 import { buildStageOps, type StageOpsResult } from "./ir/ops";
@@ -185,7 +185,10 @@ export function kvPerRequestBytes(placement: Placement, tokens: number): number 
     model.attention === "MLA" && model.mla
       ? model.mla.kvLoraRank + model.mla.ropeDim
       : placement.localKvHeads * (dq + dv);
-  const linearLayers = model.attentionLayerTypes?.filter((kind) => kind === "linear").length ?? 0;
+  const linearLayers = Array.from(
+    { length: model.numLayers },
+    (_, index) => attentionKindAt(model, index),
+  ).filter((kind) => kind === "linear").length;
   const fullLayers = Math.max(0, model.numLayers - linearLayers);
   const kvBytes =
     (tokens * dim * averageBytesPerElement(placement.precision.kv.storage) * fullLayers) /
@@ -240,7 +243,12 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
       );
     }
     const precision = resolvePrecision(scene.precision, device);
-    const placement = buildPlacement(scene, model, device, topology, precision);
+    // Scan/sensitivity callers pass their grid point via options.parallel. The
+    // placement and every downstream cost must see that parallel layout, not
+    // the frozen scene baseline.
+    const effectiveScene =
+      parallel === scene.parallel ? scene : { ...scene, parallel };
+    const placement = buildPlacement(effectiveScene, model, device, topology, precision);
     const compiled = compileModel(model);
     const efficiency =
       scene.mode === "theory" ? EFFICIENCIES["theory-v1"] : getEfficiency(scene.efficiencyId);
@@ -356,7 +364,8 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
           Math.max(1, placement.device.hostBw ?? 64e9)
         : 0;
     const decodeEffectiveS = decodeLatency + offloadS;
-    const decodeEffectivePipelineS = decodePipelineS + offloadS;
+    // Latency is per request; the throughput pipeline covers the whole batch.
+    const decodeEffectivePipelineS = decodePipelineS + offloadS * batch;
     const draftTokensPerStep =
       Math.max(0, scene.runtime.draftSteps) * Math.min(1, Math.max(0, scene.runtime.draftAcceptance));
     const speculativeTokensPerStep = 1 + draftTokensPerStep;
@@ -399,46 +408,53 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
     const itlS = tpotS;
     const e2eS = ttftS !== null ? ttftS + Math.max(0, scene.workload.output - 1) * itlS : null;
 
-    const maxStageLayers = stages.reduce(
-      (best, layers) => (layers.length > best.length ? layers : best),
-      stages[0] ?? [],
-    );
     const commP = maxOrZero(pResults.map((result) => result.maxWire));
     const commD = maxOrZero(dResults.map((result) => result.maxWire));
-    const memoryP = estimateMemory({
-      placement,
-      phase: "P",
-      batch,
-      residentTokens: Math.max(
-        0,
-        scene.runtime.prefixTokens +
-          scene.workload.prompt -
-          Math.min(scene.runtime.offloadTokens, scene.runtime.prefixTokens + scene.workload.prompt),
-      ),
-      tokensForOps: opTokensP,
-      commBytes: commP,
-      expected: scene.mode === "expected",
-      stageLayers: maxStageLayers,
-    });
-    const memoryD = estimateMemory({
-      placement,
-      phase: "D",
-      batch,
-      residentTokens: Math.max(
-        0,
-        scene.runtime.prefixTokens +
-          scene.workload.prompt +
-          scene.workload.output -
-          Math.min(
-            scene.runtime.offloadTokens,
-            scene.runtime.prefixTokens + scene.workload.prompt + scene.workload.output,
-          ),
-      ),
-      tokensForOps: opTokensD,
-      commBytes: commD,
-      expected: scene.mode === "expected",
-      stageLayers: maxStageLayers,
-    });
+    const residentP = Math.max(
+      0,
+      scene.runtime.prefixTokens +
+        scene.workload.prompt -
+        Math.min(scene.runtime.offloadTokens, scene.runtime.prefixTokens + scene.workload.prompt),
+    );
+    const residentD = Math.max(
+      0,
+      scene.runtime.prefixTokens +
+        scene.workload.prompt +
+        scene.workload.output -
+        Math.min(
+          scene.runtime.offloadTokens,
+          scene.runtime.prefixTokens + scene.workload.prompt + scene.workload.output,
+        ),
+    );
+    // Embedding lives on the first stage and LM head/final norm on the last.
+    // Estimate every PP stage and keep the worst one instead of charging every
+    // stage for both ends.
+    const memoryFor = (
+      targetPhase: "P" | "D",
+      residentTokens: number,
+      tokensForOps: number,
+      commBytes: number,
+    ): MemoryBreakdown => {
+      let worst: MemoryBreakdown | null = null;
+      stages.forEach((layers, stageIndex) => {
+        const memory = estimateMemory({
+          placement,
+          phase: targetPhase,
+          batch,
+          residentTokens,
+          tokensForOps,
+          commBytes,
+          expected: scene.mode === "expected",
+          stageLayers: layers,
+          stageIndex,
+          stageCount: stages.length,
+        });
+        if (!worst || memory.totalBytes > worst.totalBytes) worst = memory;
+      });
+      return worst!;
+    };
+    const memoryP = memoryFor("P", residentP, opTokensP, commP);
+    const memoryD = memoryFor("D", residentD, opTokensD, commD);
     const peakBreakdown: MemoryBreakdown =
       memoryP.totalBytes >= memoryD.totalBytes ? memoryP : memoryD;
     const allOps = [...pResults.flatMap((result) => result.ops), ...dResults.flatMap((result) => result.ops)];
@@ -575,7 +591,15 @@ function recordRejection(
     });
 }
 
-export function scanScene(scene: Scene, options: ScanOptions = {}): ScanResult {
+/**
+ * Lazily yields scan candidates so the worker can stream partial results and
+ * observe cancellation while the grid is still being evaluated. The generator
+ * returns the final aggregate once exhausted.
+ */
+export function* scanCandidates(
+  scene: Scene,
+  options: ScanOptions = {},
+): Generator<Candidate, ScanResult, void> {
   const maxCandidates = Math.max(1, options.maxCandidates ?? 240);
   const model = getModel(scene.modelId);
   const topology = getTopology(scene.topologyId);
@@ -609,11 +633,12 @@ export function scanScene(scene: Scene, options: ScanOptions = {}): ScanResult {
   const epList =
     grid.ep ??
     (model.ffn === "moe"
-      ? [1, 2, 4, 8].filter((ep) => ep <= model.experts)
+      ? [1, 2, 4, 8, 16, 32, 64, 128].filter((ep) => ep <= model.experts)
       : [1]);
   const pcpList = (grid.pcp ?? [1]).filter((pcp) => pcp > 0);
   const dcpList = (grid.dcp ?? [1]).filter((dcp) => dcp > 0);
   const batchList = options.batches ?? grid.batch ?? [1, 2, 4, 8, 16];
+  const deviceIds = [...new Set(scene.devices)];
   const combinations: Array<{ parallel: Parallel; batch: number }> = [];
   const seen = new Set<string>();
   const push = (parallel: Parallel, batch: number) => {
@@ -645,23 +670,50 @@ export function scanScene(scene: Scene, options: ScanOptions = {}): ScanResult {
       }
     }
   }
+  // Order by a mixture of card budgets instead of pure world-size ascending:
+  // small worlds are Pareto-cheap, large worlds are where big MoE models
+  // actually fit. Round-robin across world sizes keeps both represented when
+  // the attempt budget truncates the grid.
   combinations.sort((a, b) => {
-    const wa = worldSize(a.parallel);
-    const wb = worldSize(b.parallel);
-    return wa - wb || a.parallel.tp - b.parallel.tp || a.parallel.pp - b.parallel.pp || b.batch - a.batch;
+    return (
+      b.parallel.ep - a.parallel.ep ||
+      b.parallel.tp - a.parallel.tp ||
+      a.parallel.pp - b.parallel.pp ||
+      b.parallel.dp - a.parallel.dp ||
+      a.batch - b.batch
+    );
   });
   const baselineKey = planKey(scene.parallel, scene.workload.batchPerReplica);
   const baselineIndex = combinations.findIndex(
     (item) => planKey(item.parallel, item.batch) === baselineKey,
   );
-  if (baselineIndex > 0) {
-    const [baseline] = combinations.splice(baselineIndex, 1);
-    combinations.unshift(baseline);
+  const baseline =
+    baselineIndex >= 0 ? combinations.splice(baselineIndex, 1)[0] : undefined;
+  const buckets = new Map<number, typeof combinations>();
+  for (const combo of combinations) {
+    const world = worldSize(combo.parallel);
+    const list = buckets.get(world);
+    if (list) list.push(combo);
+    else buckets.set(world, [combo]);
+  }
+  const orderedCombinations: typeof combinations = [];
+  if (baseline) orderedCombinations.push(baseline);
+  const worlds = [...buckets.keys()].sort((a, b) => a - b);
+  for (let round = 0; ; round++) {
+    let added = false;
+    for (const world of worlds) {
+      const list = buckets.get(world)!;
+      if (round < list.length) {
+        orderedCombinations.push(list[round]);
+        added = true;
+      }
+    }
+    if (!added) break;
   }
   const candidates: Candidate[] = [];
   let attempted = 0;
-  outer: for (const combo of combinations) {
-    for (const deviceId of scene.devices) {
+  outer: for (const combo of orderedCombinations) {
+    for (const deviceId of deviceIds) {
       if (attempted >= maxCandidates) break outer;
       attempted++;
       const candidate = estimateCandidate({
@@ -679,15 +731,23 @@ export function scanScene(scene: Scene, options: ScanOptions = {}): ScanResult {
         recordRejection(rejected, candidate);
       } else {
         candidates.push(candidate);
+        yield candidate;
       }
     }
   }
   const coverage: ScanCoverage = {
-    considered: combinations.length * scene.devices.length,
+    considered: orderedCombinations.length * deviceIds.length,
     attempted,
     valid: candidates.length,
-    truncated: attempted < combinations.length * scene.devices.length,
+    truncated: attempted < orderedCombinations.length * deviceIds.length,
     grid: `TP[${tpList.join(",")}] PP[${ppList.join(",")}] DP[${dpList.join(",")}] PCP[${pcpList.join(",")}] DCP[${dcpList.join(",")}] EP[${epList.join(",")}] batch[${batchList.join(",")}]`,
   };
   return { candidates, rejected: [...rejected.values()], coverage };
+}
+
+export function scanScene(scene: Scene, options: ScanOptions = {}): ScanResult {
+  const iterator = scanCandidates(scene, options);
+  let step = iterator.next();
+  while (!step.done) step = iterator.next();
+  return step.value;
 }

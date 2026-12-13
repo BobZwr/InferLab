@@ -41,8 +41,12 @@ const candidates = computed(() => {
   return list;
 });
 const selected = computed(() => run.selectedCandidate);
-const pCandidate = computed(() => candidates.value.find((candidate) => candidate.id === pCandidateId.value) ?? selected.value);
-const dCandidate = computed(() => candidates.value.find((candidate) => candidate.id === dCandidateId.value) ?? selected.value);
+const pCandidate = computed(
+  () => candidates.value.find((candidate) => candidate.id === pCandidateId.value) ?? candidates.value[0] ?? null,
+);
+const dCandidate = computed(
+  () => candidates.value.find((candidate) => candidate.id === dCandidateId.value) ?? candidates.value[0] ?? null,
+);
 const requests = computed(() => run.traceRequests);
 const result = computed(() => run.replayResult);
 
@@ -50,8 +54,12 @@ watch(
   () => candidates.value.map((candidate) => candidate.id).join(","),
   () => {
     const ids = new Set(candidates.value.map((candidate) => candidate.id));
-    if (!ids.has(pCandidateId.value)) pCandidateId.value = selected.value?.id ?? candidates.value[0]?.id ?? "";
-    if (!ids.has(dCandidateId.value)) dCandidateId.value = selected.value?.id ?? candidates.value[0]?.id ?? "";
+    const fallback =
+      candidates.value.find((candidate) => candidate.id === selected.value?.id)?.id ??
+      candidates.value[0]?.id ??
+      "";
+    if (!ids.has(pCandidateId.value)) pCandidateId.value = fallback;
+    if (!ids.has(dCandidateId.value)) dCandidateId.value = fallback;
   },
   { immediate: true },
 );

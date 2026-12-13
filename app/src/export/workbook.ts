@@ -9,7 +9,7 @@ export interface SheetSpec {
 
 function safeCell(value: string | number | null): string | number {
   if (value === null) return "";
-  if (typeof value === "string" && value.startsWith("=")) return `'${value}`;
+  if (typeof value === "string" && /^[=+\-@\t\r]/.test(value)) return `'${value}`;
   return value;
 }
 

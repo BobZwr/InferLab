@@ -29,8 +29,8 @@
 1. **可追溯**：每个候选保存完整 plan，每个算子保存 shape、FLOPs、HBM/L2 流量、启动开销、公式 ID 和假设。
 2. **不猜**：缺设备规格返回 `UNKNOWN`，非法并行返回稳定错误码和字段路径，OOM/连接器不可用不会进入正常前沿。
 3. **三线隔离**：理论值只保留物理上界；预期值读取效率档；实测值只进对比模块，不反向修改预测。
-4. **可复现**：规范化 JSON + SHA-256、稳定 candidateId、固定排序与随机种子，报告足以在另一台离线机器复算。
-5. **离线优先**：Hash 路由、相对资源、inline Worker，断网双击 `index.html` 可运行。
+4. **可复现**：规范化 JSON + SHA-256、稳定 candidateId、固定排序与随机种子；报告内嵌完整资产规格与哈希，可在另一台离线机器复算。
+5. **离线优先**：Hash 路由、相对资源、单文件内联；http(s) 下使用 Web Worker，`file://` 下自动回退主线程。
 
 ## 功能概览
 
@@ -51,8 +51,8 @@
 
 公共组件：
 
-- **图表**：Ctrl+滚轮缩放、左键框选、右键平移、双击复位、全屏、2× PNG（亮/暗背景）。
-- **表格**：排序、筛选、分页与当前筛选/全部 XLSX 导出。
+- **图表**：Ctrl+滚轮缩放、Shift+左键框选、左键/右键拖拽平移、双击复位、全屏、2× PNG（亮/暗背景，导出时内联样式）。
+- **表格**：排序、筛选、增量加载与当前筛选结果 XLSX 导出。
 - **场景抽屉**：模型/精度、并行/负载、运行时/SLO、PD 四个页签，提交前显示字段差异与精度回退。
 
 ## 系统架构
@@ -80,10 +80,10 @@ flowchart LR
 
 关键边界：
 
-- `core` 只依赖 `schema` 与数学工具，禁止导入 DOM、Pinia、实测、demo 或网络客户端；CI 检查直接和传递依赖。
-- 主线程不跑全量扫描；Worker 按候选分批回传，主线程只接收当前 `runId`、按 `batchId` 去重。
-- 输入变更立即把旧结果标为过期；图例、排序、缩放不触发重算。
-- 缓存键分层：结构图（模型修订 + 编译选项）→ 放置（+拓扑/并行）→ 成本（+shape/精度/效率/缓存/阶段/引擎版本）。
+- `core` 的数值路径只依赖 schema、IR、成本与调度模型；资产查找集中在 `engine` 入口，禁止导入 DOM、Pinia、实测数据或网络客户端。
+- 主线程不跑全量扫描；Worker 边计算候选边分批回传，主线程只接收当前 `runId`、按 `batchId` 去重。`file://` 或 Worker 不可用时回退主线程，扫描期间 UI 会同步计算。
+- 输入变更立即清空旧结果并触发重算；图例、排序、缩放不触发重算。
+- 结果按 `runId` 分区；跨请求的结构/放置/成本缓存尚未实现，当前只有 Vue `computed` 的单次渲染缓存。
 
 ## 快速开始
 
@@ -135,10 +135,10 @@ npm run build:offline
 1. **选数据源**：顶部“图表数据源”选择模型、硬件（可多选）、拓扑和精度；点“应用并重算”。
 2. **选候选**：总览前沿或候选表点击一个点，KPI、拓扑、算子账同步到同一 `candidateId`。
 3. **下钻**：模型结构 → 算子分析 → 公式/假设；并行策略看 rank 与通信组。
-4. **调布局**：场景配置里改 TP/PP/DP/PCP/DCP/EP、Batch、长度、首 token、SLO、PD 预算/链路。
+4. **调布局**：场景配置里改 TP/PP/DP/PCP/DCP/EP、Batch、长度、首 token、SLO、PD 预算/链路。`blockTokens`/`chunkTokens` 目前只进入真实数据集回放，解析估算按整段 prefill 计。
 5. **做决策**：看 Pareto 前沿、PD 配比和 SLO；保存最多 5 组方案做同屏对比。
 6. **用实测/回放验证**：实测只进对比页；真实请求导入后回放，查看 TTFT/ITL/E2E 分位数与尾请求。
-7. **导出**：报告 JSON（含 `reportVersion`、`assetHash`）、候选/算子/实测 XLSX、图表 PNG。
+7. **导出**：报告 JSON（含 `reportVersion`、内嵌资产规格与 `assetHash`）、候选/算子/实测 XLSX、图表 PNG。
 
 “图表数据源”当前是**共享**选择：所有图表跟随同一份快照。若需要两个图各自选不同模型同屏对比，需要多模型并行扫描，尚在路线图中。
 
@@ -162,7 +162,7 @@ npm run build:offline
 
 不再提供自由组合的输入精度。每个模型只列出 config 声明的方案，切换模型时自动套用：
 
-- **DeepSeek-V4.1-Flash**：提供两个 config 方案。官方原生 `quantization_config` 为 FP8 block W8A8 + dynamic activation、routed experts FP4、KV cache FP4；W8A8 方案为权重/激活/专家 INT8，KV/Q/线性层按 BF16。H100/H200 没有 FP4 路径时会明确回退到 FP8。
+- **DeepSeek-V4.1-Flash**：只提供官方 `quantization_config` 一个方案：FP8 block W8A8 + dynamic activation、routed experts FP4、KV cache FP4；H100/H200 没有 FP4 路径时会明确回退到 FP8。这里的 W8A8 指官方 FP8 方案，不是独立 INT8 checkpoint。
 - **Qwen3.5-27B / 35B-A3B / 397B-A17B / Qwen4-35B-A3B**：官方权重为 BF16，没有声明其他量化版本，因此只提供 BF16。
 - `expert` 只作用于 routed experts；router 和 shared experts 仍按 `w/a` 计费。
 
@@ -171,7 +171,6 @@ npm run build:offline
 | 预置 | 精度 | 说明 |
 |---|---|---|
 | 官方原生 FP8/FP4 | `w/a = FP8`，`expert/kv = FP4`，`q/linear = BF16` | 对应官方 `quantization_config`；TP8 / PP1 / DP4 / EP32，32 卡；H100/H200 的 FP4 回退到 FP8 |
-| W8A8（INT8） | `w/a/expert = INT8`，`kv/q/linear = BF16` | 同一布局；对应 W8A8 部署口径 |
 
 入口：顶部“更多”、资产管理页“预置场景”、场景配置 → 模型与精度。
 
@@ -233,7 +232,7 @@ node tools/calibrate.mjs --input samples.json --output efficiency.json --version
 
 | 项 | 结果 |
 |---|---|
-| `npm test` | 67 tests passed（11 个测试文件） |
+| `npm test` | 81 tests passed（12 个测试文件） |
 | `npm run test:e2e` | 8 项 `file://` 冒烟通过 |
 | `npm run test:reference` | 12 reference checks passed |
 | `npm run typecheck` | 通过 |
@@ -251,10 +250,12 @@ node tools/calibrate.mjs --input samples.json --output efficiency.json --version
 - 因果 4 分 2+2 → 10 对
 - TTFT/ITL/TPOT 10/4,6/5
 - 理论 ≤ 预期
+- 并行布局生效：TP/PP 改变 shape、显存与阶段时延
+- PD/回放 KV 按候选并行与 P/D 设备计
 - 前沿与暴力非支配一致
 - 实测隔离、损坏输入不渲染伪零值
 
-E2E 覆盖：全页导航、搜索因素、图表数据源切换、官方/W8A8 预置与 Qwen3.5 目录、场景应用、报告/PNG/XLSX 下载、回放、PD、模型/效率/流量/实测导入。
+E2E 覆盖：全页导航、搜索因素、图表数据源切换、官方 FP8/FP4 预置与 Qwen3.5 目录、场景应用、报告/PNG/XLSX 下载、回放、PD、模型/效率/流量/实测导入。
 
 ## 目录结构
 
@@ -293,6 +294,7 @@ E2E 覆盖：全页导航、搜索因素、图表数据源切换、官方/W8A8 �
 - **回放范围**：按单副本模拟，DP 副本按独立队列线性扩展；PD 多实例只进卡数口径，未并行模拟共享链路。
 - **首 token 口径**：`runtime.firstToken` 显式记录；P-first 与 D-first 的 TTFT/ITL/工作量不同。
 - **共享数据源**：图表当前跟随同一份场景；“两个图各选不同模型”需要多模型并行扫描。
+- **依赖审计**：`unzipper` 已通过 overrides 升到 0.12.5；`exceljs` 仍传递 `glob`/`uuid` 两个 moderate 告警（6 个依赖节点）。应用只写 XLSX、不解析外部压缩包，暂不触发对应路径。
 - **资产目标**：45 模型 / 29 SKU / 11 组流量仍是发布目标，当前是 5 个可估算模型 + 2 个待补配置 / 10 台设备 / 0 组真实流量。
 
 路线优先级：

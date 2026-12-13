@@ -47,22 +47,25 @@ const series = computed<PlotSeries[]>(() => {
   const ttft = make("ttft", "TTFT p99", "#365ee9", (row) => (row.candidate.ttftS === null ? null : row.candidate.ttftS * 1000));
   const itl = make("itl", "ITL", "#06a390", (row) => (row.candidate.itlS === null ? null : row.candidate.itlS * 1000));
   const e2e = make("e2e", "E2E p99", "#965ed9", (row) => (row.candidate.e2eS === null ? null : row.candidate.e2eS * 1000));
+  const series = [ttft, itl, e2e];
   const threshold = scenario.snapshot.slo.ttftP99Ms;
   if (threshold !== null && valid.length > 0) {
     const xs = valid.map((row) => row.x);
-    ttft.points.push({
-      x: Math.min(...xs),
-      y: threshold,
-      label: "SLO TTFT",
-    });
-    ttft.points.push({
-      x: Math.max(...xs),
-      y: threshold,
-      label: "SLO TTFT",
+    // A dedicated dashed reference series; merging these points into the TTFT
+    // series would turn the measured curve into a zigzag through the threshold.
+    series.push({
+      id: "ttft-slo",
+      label: "TTFT SLO",
+      color: "#f0a044",
+      kind: "dashed",
+      points: [
+        { x: Math.min(...xs), y: threshold, label: `SLO TTFT ${threshold} ms` },
+        { x: Math.max(...xs), y: threshold, label: `SLO TTFT ${threshold} ms` },
+      ],
     });
   }
   ttft.points.sort((a, b) => a.x - b.x);
-  return [ttft, itl, e2e];
+  return series;
 });
 
 const tableRows = computed(() =>
@@ -139,7 +142,7 @@ function explain(): void {
         </div>
       </div>
 
-      <ChartFrame title="长度曲线" subtitle="x=prompt tokens（对数） · y=ms · 虚线/门限已并入 TTFT 系列" filename="endtoend">
+      <ChartFrame title="长度曲线" subtitle="x=prompt tokens（对数） · y=ms · SLO 门限为独立虚线" filename="endtoend">
         <SvgPlot
           :series="series"
           x-label="prompt tokens"

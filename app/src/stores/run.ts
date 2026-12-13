@@ -218,6 +218,8 @@ export const useRunStore = defineStore("run", () => {
   function setTraceRequests(requests: RequestRecord[], meta: string[] = []): void {
     traceRequests.value = requests;
     traceMeta.value = meta;
+    // A new request set invalidates any replay produced from the previous one.
+    replayResult.value = null;
   }
 
   function setMeasuredRows(rows: BenchmarkRow[]): void {

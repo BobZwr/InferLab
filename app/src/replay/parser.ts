@@ -209,21 +209,19 @@ function parseAgentX(text: string, options: ParseOptions): ParseResult {
   const requests: RequestRecord[] = [];
   rows.forEach((row, index) => {
     if (Array.isArray(row)) {
-      const arrivalMs = asNumber(row[0]);
-      const inputTokens = asNumber(row[1]);
-      const outputTokens = asNumber(row[2]);
-      if (arrivalMs === null || inputTokens === null || outputTokens === null) {
-        issues.push({ line: index + 1, message: "紧凑数组需要 [arrivalMs, inputTokens, outputTokens]" });
-        return;
-      }
-      requests.push({
-        id: asString(row[3]) ?? `r${index + 1}`,
-        arrivalMs,
-        inputTokens,
-        outputTokens,
-        prefixId: asString(row[4]),
-        line: index + 1,
-      });
+      const { request, issue } = normalizeRow(
+        {
+          arrivalMs: row[0],
+          inputTokens: row[1],
+          outputTokens: row[2],
+          id: row[3],
+          prefixId: row[4],
+        },
+        index + 1,
+        index,
+      );
+      if (request) requests.push(request);
+      if (issue) issues.push(issue);
       return;
     }
     if (typeof row !== "object" || row === null) {
@@ -314,7 +312,7 @@ export function syntheticRequests(options: SyntheticOptions = {}): ParseResult {
     const u = Math.max(1e-9, 1 - random());
     const gapMs = (-Math.log(u) / arrivalRps) * 1000;
     const burst = pattern === "burst" && i % 20 === 0 ? 8 : 1;
-    time += gapMs * burst;
+    time += gapMs / burst;
     requests.push({
       id: `s${i + 1}`,
       arrivalMs: Math.round(time * 1000) / 1000,

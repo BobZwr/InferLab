@@ -43,26 +43,27 @@ const theoryCandidate = computed(() => {
   }
 });
 
-function findOp(ops: OpCost[], row: BenchmarkRow): OpCost | null {
+function findOp(ops: OpCost[], row: BenchmarkRow, deviceId: string): OpCost | null {
+  if (row.deviceId !== "unknown" && row.deviceId !== deviceId) return null;
   const shapeOf = (item: OpCost) =>
     Object.entries(item.shape)
       .filter(([, value]) => Number.isFinite(value) && value !== 0)
       .map(([key, value]) => `${key}=${value}`)
       .join(" ");
-  return (
-    ops.find(
-      (item) =>
-        (item.kind === row.opId || item.id === row.opId) && shapeOf(item) === row.shape,
-    ) ??
-    ops.find((item) => item.kind === row.opId || item.id === row.opId) ??
-    null
+  const sameOp = ops.filter((item) => item.kind === row.opId || item.id === row.opId);
+  const sameShape = sameOp.filter((item) => shapeOf(item) === row.shape);
+  const dtype = row.dtype.toUpperCase();
+  const exact = sameShape.find(
+    (item) => dtype === "UNKNOWN" || item.dtype.toUpperCase().includes(dtype),
   );
+  return exact ?? sameShape[0] ?? sameOp[0] ?? null;
 }
 
 const comparisons = computed(() =>
   run.measuredRows.map((row) => {
-    const op = findOp(selected.value?.opCosts ?? [], row);
-    const theory = findOp(theoryCandidate.value?.opCosts ?? [], row);
+    const deviceId = selected.value?.deviceId ?? "";
+    const op = findOp(selected.value?.opCosts ?? [], row, deviceId);
+    const theory = findOp(theoryCandidate.value?.opCosts ?? [], row, deviceId);
     return compareMeasured(
       row,
       op ? op.durationS * 1e6 : null,
@@ -227,8 +228,8 @@ function clearRows(): void {
         <div class="kpi-foot">达成率 >100% 保留原值</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">设备</div>
-        <div class="kpi-value" style="font-size: 18px">{{ selected?.deviceId ?? "—" }}</div>
+        <div class="kpi-label">矩阵设备</div>
+        <div class="kpi-value" style="font-size: 18px">{{ device?.id ?? "—" }}</div>
         <div class="kpi-foot">{{ device?.revision ?? "—" }} · {{ device?.support ?? "—" }}</div>
       </div>
     </div>

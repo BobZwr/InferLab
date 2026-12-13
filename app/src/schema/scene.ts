@@ -179,12 +179,18 @@ export function migrateScene(raw: unknown): Scene {
   }
   const source = raw as Record<string, unknown>;
   const version = source.schemaVersion;
-  if (typeof version === "number" && version > 1) {
+  const versionNumber =
+    typeof version === "number"
+      ? version
+      : typeof version === "string" && /^\d+$/.test(version.trim())
+        ? Number(version)
+        : undefined;
+  if (versionNumber !== undefined && versionNumber > 1) {
     throw new SceneValidationError([
       reason("E_SCHEMA_FUTURE", "schemaVersion", `不支持未来版本 ${version}`),
     ]);
   }
-  if (version === 1) {
+  if (versionNumber === 1) {
     const precision = (source.precision ?? {}) as Record<string, unknown>;
     return {
       ...source,

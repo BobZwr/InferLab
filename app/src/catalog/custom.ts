@@ -162,7 +162,8 @@ export function importModelConfig(raw: unknown): ImportModelResult {
   const norm = numberField(text, ["layer_norm_eps"], 0) > 0 ? "LayerNorm" : "RMSNorm";
   const hiddenAct = String(text.hidden_act ?? text.activation ?? "silu").toLowerCase();
   const activation = hiddenAct.includes("gelu") ? "GELU" : "SwiGLU";
-  const quantizationRaw = objectField(root, "quantization_config");
+  const quantizationRaw =
+    objectField(root, "quantization_config") ?? objectField(text, "quantization_config");
   let precisionOptions: ModelPrecisionOption[] | undefined;
   if (quantizationRaw) {
     const method = String(quantizationRaw.quant_method ?? "").toLowerCase();
@@ -271,9 +272,20 @@ export function loadCustomModels(): void {
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return;
     for (const item of parsed) {
-      if (typeof item === "object" && item !== null && typeof (item as ModelSpec).id === "string") {
-        MODELS[(item as ModelSpec).id] = item as ModelSpec;
+      if (typeof item !== "object" || item === null) continue;
+      const model = item as Partial<ModelSpec>;
+      if (
+        typeof model.id !== "string" ||
+        !model.id.startsWith("custom-") ||
+        typeof model.numLayers !== "number" ||
+        model.numLayers <= 0 ||
+        typeof model.hidden !== "number" ||
+        model.hidden <= 0 ||
+        !Array.isArray(model.layerTypes)
+      ) {
+        continue;
       }
+      MODELS[model.id] = model as ModelSpec;
     }
   } catch {
     // Ignore corrupt local storage and keep built-in assets.

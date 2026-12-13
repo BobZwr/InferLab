@@ -52,6 +52,18 @@ function normalizeRow(raw: Record<string, unknown>): BenchmarkRow | string {
   };
 }
 
+const MAX_MEASURED_ROWS = 20_000;
+
+function assertRowLimit(rows: BenchmarkRow[], issues: MeasuredIssue[]): void {
+  if (rows.length + issues.length > MAX_MEASURED_ROWS) {
+    throw new EstimatorError(
+      ErrorCodes.traceParse,
+      "measured.rows",
+      `行数 ${rows.length + issues.length} 超过上限 ${MAX_MEASURED_ROWS}`,
+    );
+  }
+}
+
 export function parseBenchmarkText(text: string): MeasuredParseResult {
   const clean = text.replace(/^\uFEFF/, "").trim();
   if (!clean) throw new EstimatorError(ErrorCodes.traceEmpty, "measured", "基准文件为空");
@@ -74,6 +86,7 @@ export function parseBenchmarkText(text: string): MeasuredParseResult {
       if (typeof normalized === "string") issues.push({ line: index + 1, message: normalized });
       else rows.push(normalized);
     });
+    assertRowLimit(rows, issues);
     return { rows, issues, sourceFormat: "json" };
   }
   const parsed = Papa.parse<Record<string, unknown>>(clean, {
@@ -91,6 +104,7 @@ export function parseBenchmarkText(text: string): MeasuredParseResult {
     if (typeof normalized === "string") issues.push({ line: index + 2, message: normalized });
     else rows.push(normalized);
   });
+  assertRowLimit(rows, issues);
   return { rows, issues, sourceFormat: "csv" };
 }
 

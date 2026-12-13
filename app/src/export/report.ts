@@ -27,60 +27,30 @@ function assetSnapshot(scene: Scene): Record<string, unknown> {
   return {
     model: model
       ? {
-          id: model.id,
-          revision: model.revision,
+          ...model,
           custom: model.id.startsWith("custom-"),
-          source: model.source,
-          support: model.support,
-          verified: model.verified,
-          numLayers: model.numLayers,
-          hidden: model.hidden,
-          qHeads: model.qHeads,
-          kvHeads: model.kvHeads,
-          headDim: model.headDim,
-          maxContext: model.maxContext ?? null,
-          experts: model.experts,
         }
       : null,
     devices: scene.devices.map((id) => {
       const device = getDevice(id);
       return device
         ? {
-            id: device.id,
-            revision: device.revision,
+            ...device,
             custom: device.id.startsWith("custom-device-"),
-            support: device.support,
-            verified: device.verified,
-            source: device.source,
-            memoryBytes: device.memoryBytes,
-            denseFlops: device.denseFlops,
-            hbmBw: device.hbmBw,
-            calibration: device.calibration ?? null,
           }
         : { id, missing: true };
     }),
     topology: topology
       ? {
-          id: topology.id,
-          cards: topology.cards,
+          ...topology,
           custom: topology.id.startsWith("custom-topology-"),
-          cardsPerDomain: topology.cardsPerDomain,
-          intraBw: topology.intraBw,
-          interBw: topology.interBw,
-          verified: topology.verified,
         }
       : null,
     efficiency: {
-      id: efficiency.id,
-      assumed: efficiency.assumed,
+      ...efficiency,
       custom: !["theory-v1", "assumed-v1", "conservative-v1", "balanced-v1", "aggressive-v1"].includes(
         efficiency.id,
       ),
-      compute: efficiency.compute,
-      hbm: efficiency.hbm,
-      l2: efficiency.l2,
-      network: efficiency.network,
-      source: efficiency.source,
     },
   };
 }

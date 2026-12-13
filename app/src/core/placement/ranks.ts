@@ -104,6 +104,13 @@ export function buildPlacement(
       `TP=${p.tp} 无法整除 DCP=${p.dcp}`,
     );
   }
+  if (p.pp > model.numLayers) {
+    throw new EstimatorError(
+      ErrorCodes.schemaInvalid,
+      "parallel.pp",
+      `PP=${p.pp} 大于模型层数 ${model.numLayers}，会出现空 stage`,
+    );
+  }
   if (model.ffn === "dense" && p.ep > 1) {
     notes.push("稠密模型设置 EP>1 不会切分专家；EP 仅影响分组检查。");
   }

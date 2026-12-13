@@ -21,3 +21,12 @@ export function precisionOptionsFor(model: ModelSpec | undefined): ModelPrecisio
     },
   ];
 }
+
+/** The precision the model declares first; used whenever a UI entry point switches models. */
+export function declaredPrecisionFor(
+  model: ModelSpec | undefined,
+  fallback: PrecisionConfig,
+): PrecisionConfig {
+  const option = precisionOptionsFor(model)[0];
+  return option ? { ...option.precision } : { ...fallback };
+}

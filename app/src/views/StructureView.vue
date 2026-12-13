@@ -5,6 +5,7 @@ import { useScenarioStore } from "../stores/scenario";
 import { useRunStore } from "../stores/run";
 import { useUiStore } from "../stores/ui";
 import { getModel } from "../catalog";
+import { attentionKindAt, layerKindAt } from "../core/ir/compile";
 import { splitLayers } from "../core/placement/ranks";
 import { fmtBytes, fmtUs, formatShape } from "../ui/format";
 import type { OpCost } from "../schema/types";
@@ -18,7 +19,10 @@ const selected = computed(() => run.selectedCandidate);
 const model = computed(() => getModel(scenario.snapshot.modelId));
 const layerCount = computed(() => model.value?.numLayers ?? 0);
 const stageMap = computed(() =>
-  splitLayers(layerCount.value, scenario.snapshot.parallel.pp),
+  splitLayers(
+    layerCount.value,
+    selected.value?.plan.parallel.pp ?? scenario.snapshot.parallel.pp,
+  ),
 );
 
 const layerGroups = computed(() => {
@@ -32,8 +36,8 @@ const layerGroups = computed(() => {
     window: number | null;
   }> = [];
   for (let layer = 0; layer < spec.numLayers; layer++) {
-    const attention = spec.attentionLayerTypes?.[layer] ?? "full";
-    const ffn = spec.layerTypes[layer] ?? "dense";
+    const attention = attentionKindAt(spec, layer);
+    const ffn = layerKindAt(spec, layer);
     const window = spec.window;
     const last = groups.at(-1);
     if (

@@ -15,7 +15,14 @@ import { exportAssetBundle, importAssetBundle } from "../catalog/bundle";
 import { deviceMemoryLabel } from "../ui/format";
 import type { EfficiencyProfile, Scene } from "../schema/types";
 import { downloadJson, validateReport } from "../export/report";
-import { PENDING_MODELS, SCENARIO_PRESETS, buildPreset, createRealScene } from "../catalog";
+import {
+  PENDING_MODELS,
+  SCENARIO_PRESETS,
+  buildPreset,
+  createRealScene,
+  declaredPrecisionFor,
+  getModel,
+} from "../catalog";
 
 const scenario = useScenarioStore();
 const run = useRunStore();
@@ -62,9 +69,14 @@ async function importConfig(event: Event): Promise<void> {
 
 function usePreview(): void {
   if (!preview.value) return;
-  registerCustomModel(preview.value.model);
+  const model = preview.value.model;
+  registerCustomModel(model);
   scenario.refreshCatalog();
-  const ok = scenario.apply({ ...scenario.draft, modelId: preview.value.model.id });
+  const ok = scenario.apply({
+    ...scenario.draft,
+    modelId: model.id,
+    precision: declaredPrecisionFor(model, scenario.draft.precision),
+  });
   if (!ok) {
     ui.toast(scenario.lastError ?? "场景校验失败");
     return;
@@ -205,12 +217,17 @@ async function importEfficiency(event: Event): Promise<void> {
     if (typeof raw.id !== "string" || typeof raw.label !== "string") {
       throw new Error("效率档缺少 id 或 label");
     }
-    if (raw.id === "theory-v1" || raw.id === "assumed-v1") {
-      throw new Error("不能覆盖内置效率档 ID");
+    if (isBuiltinEfficiency(raw.id)) {
+      throw new Error(`不能覆盖内置效率档 ID：${raw.id}`);
     }
     const numeric = ["compute", "hbm", "l2", "network"] as const;
     for (const key of numeric) {
       if (typeof raw[key] !== "number" || !(raw[key] as number > 0) || (raw[key] as number > 1)) {
+        throw new Error(`${key} 必须在 (0,1]`);
+      }
+    }
+    for (const key of ["vector", "host"] as const) {
+      if (raw[key] !== undefined && (typeof raw[key] !== "number" || raw[key]! <= 0 || raw[key]! > 1)) {
         throw new Error(`${key} 必须在 (0,1]`);
       }
     }
@@ -242,7 +259,11 @@ function useEfficiency(): void {
 }
 
 function useModel(id: string): void {
-  const ok = scenario.apply({ ...scenario.draft, modelId: id });
+  const ok = scenario.apply({
+    ...scenario.draft,
+    modelId: id,
+    precision: declaredPrecisionFor(getModel(id), scenario.draft.precision),
+  });
   if (ok) {
     ui.toast(`已切换到 ${id}`);
     run.startScan(scenario.snapshot);

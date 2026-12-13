@@ -342,9 +342,12 @@ function resetUi(): void {
         </div>
         <div v-show="tab === 'runtime'">
         <div class="section-title">运行时</div>
+        <div class="sub" style="margin: -4px 0 10px">
+          block/chunk tokens 只进入真实数据集回放；解析估算仍按整段 prefill 计，不会改变扫描结果。
+        </div>
         <div class="form-grid">
           <label class="field">
-            block tokens
+            block tokens（回放前缀对齐）
             <input v-model.number="local.runtime.blockTokens" type="number" min="1" step="1" />
           </label>
           <label class="field">
@@ -352,7 +355,7 @@ function resetUi(): void {
             <input v-model.number="local.runtime.prefixTokens" type="number" min="0" step="1" />
           </label>
           <label class="field">
-            chunk tokens
+            chunk tokens（仅回放）
             <input v-model.number="local.runtime.chunkTokens" type="number" min="1" step="1" />
           </label>
           <label class="field">

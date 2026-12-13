@@ -1,11 +1,11 @@
 import { asReason } from "../schema/errors";
 import { SceneValidationError, parseScene } from "../schema/scene";
-import { estimateCandidate, scanScene } from "../core/engine";
+import { estimateCandidate, scanCandidates, scanScene } from "../core/engine";
 import { searchPd } from "../search/pd";
 import { hardwareSensitivity, sequenceSensitivity, epSensitivity, batchSensitivity, precisionSensitivity } from "../search/sensitivity";
 import { simulateReplay } from "../replay/simulator";
 import { getEfficiency } from "../catalog";
-import type { RejectionSummary } from "../schema/types";
+import type { Candidate, RejectionSummary } from "../schema/types";
 import type { SensitivityRow } from "../search/sensitivity";
 import type { ReplyMsg, RunRequest } from "./messages";
 
@@ -48,30 +48,50 @@ export async function executeJob(
       return;
     }
     if (message.job === "scan") {
-      const result = scanScene(scene, {
+      const stream = scanCandidates(scene, {
         maxCandidates: options.maxCandidates ?? 240,
         grid: options.scanGrid,
       });
-      const chunkSize = 25;
-      for (let index = 0; index < result.candidates.length; index += chunkSize) {
+      const chunkSize = 10;
+      let batch: Candidate[] = [];
+      let received = 0;
+      let batchId = 0;
+      let step = stream.next();
+      while (!step.done) {
         if (check()) return;
+        batch.push(step.value);
+        received++;
+        if (batch.length >= chunkSize) {
+          emit({
+            type: "partial",
+            runId,
+            batchId: batchId++,
+            done: received,
+            total: null,
+            rows: batch,
+          });
+          batch = [];
+          await delay();
+        }
+        step = stream.next();
+      }
+      if (batch.length > 0) {
         emit({
           type: "partial",
           runId,
-          batchId: Math.floor(index / chunkSize),
-          done: Math.min(result.candidates.length, index + chunkSize),
-          total: result.candidates.length,
-          rows: result.candidates.slice(index, index + chunkSize),
+          batchId: batchId++,
+          done: received,
+          total: null,
+          rows: batch,
         });
-        await delay();
       }
       if (check()) return;
       emit({
         type: "done",
         runId,
-        candidates: result.candidates,
-        rejected: result.rejected,
-        coverage: result.coverage,
+        candidates: step.value.candidates,
+        rejected: step.value.rejected,
+        coverage: step.value.coverage,
       });
       return;
     }

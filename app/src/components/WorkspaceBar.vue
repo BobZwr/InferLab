@@ -31,7 +31,6 @@ function sync(): void {
   const options = precisionOptionsFor(getModel(modelId.value));
   precisionId.value =
     options.find((option) => samePrecision(option.precision, scenario.snapshot.precision))?.id ??
-    options[0]?.id ??
     "";
 }
 
@@ -39,8 +38,8 @@ watch(
   () => modelId.value,
   () => {
     const options = precisionOptions.value;
-    if (!options.some((option) => option.id === precisionId.value)) {
-      precisionId.value = options[0]?.id ?? "";
+    if (precisionId.value && !options.some((option) => option.id === precisionId.value)) {
+      precisionId.value = "";
     }
   },
 );
@@ -180,6 +179,7 @@ const deviceSummary = computed(() => {
     <label class="source-field">
       精度
       <select v-model="precisionId" aria-label="图表精度">
+        <option v-if="precisionId === ''" value="" disabled>当前精度不在模型声明中</option>
         <option v-for="option in precisionOptions" :key="option.id" :value="option.id">
           {{ option.label }}
         </option>

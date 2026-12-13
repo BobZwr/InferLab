@@ -5,6 +5,7 @@ import { useRunStore } from "../stores/run";
 import { useUiStore } from "../stores/ui";
 import { getDevice, getModel, getTopology } from "../catalog";
 import { buildPlacement, expertOwnership, groupMembers, rankOf, type RankCoord } from "../core/placement/ranks";
+import { attentionKindAt, layerKindAt } from "../core/ir/compile";
 import { resolvePrecision } from "../core/ir/shapes";
 import { deviceMemoryLabel, fmtBytes } from "../ui/format";
 
@@ -134,8 +135,8 @@ const layerRows = computed(() => {
   return Array.from({ length: model.value.numLayers }, (_, layer) => ({
     layer,
     stage: stageOf.get(layer) ?? 0,
-    attention: model.value?.attentionLayerTypes?.[layer] ?? "full",
-    ffn: model.value?.layerTypes[layer] ?? "dense",
+    attention: attentionKindAt(model.value!, layer),
+    ffn: layerKindAt(model.value!, layer),
     window: model.value?.window ?? null,
   }));
 });

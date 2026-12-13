@@ -9,6 +9,7 @@ import ChartFrame from "../components/ChartFrame.vue";
 import SvgPlot, { type PlotSeries } from "../components/SvgPlot.vue";
 import CostTable, { type Column } from "../components/CostTable.vue";
 import { fmtBytes, fmtPct, fmtTps } from "../ui/format";
+import { averageBytesPerElement } from "../core/ir/shapes";
 import type { SensitivityRow } from "../search/sensitivity";
 
 const scenario = useScenarioStore();
@@ -19,11 +20,12 @@ const tab = ref<"hardware" | "sequence" | "ep" | "batch" | "precision" | "eplb">
 const deviceId = ref(run.selectedCandidate?.deviceId ?? scenario.snapshot.devices[0] ?? "");
 const capacityFactor = ref(1.25);
 const skew = ref(0.6);
+const deviceTouched = ref(false);
 
 watch(
   () => run.selectedCandidate?.deviceId,
   (value) => {
-    if (value && !deviceId.value) deviceId.value = value;
+    if (value && !deviceTouched.value) deviceId.value = value;
   },
 );
 
@@ -31,6 +33,15 @@ const rows = computed(() => run.sensitivityRows);
 const model = computed(() => getModel(scenario.snapshot.modelId));
 const precisionOptions = computed(() => precisionOptionsFor(model.value));
 const showPrecisionTab = computed(() => precisionOptions.value.length > 1);
+
+watch(
+  () => scenario.devices.map((device) => device.id).join(","),
+  () => {
+    if (!scenario.devices.some((device) => device.id === deviceId.value)) {
+      deviceId.value = scenario.devices[0]?.id ?? "";
+    }
+  },
+);
 
 watch(showPrecisionTab, (show) => {
   if (!show && tab.value === "precision") tab.value = "hardware";
@@ -176,7 +187,12 @@ const sensitivityColumns: Column[] = [
 
 const expertWeightBytes = computed(() => {
   if (!model.value) return 0;
-  return 3 * model.value.hidden * model.value.moeIntermediate * 2;
+  return (
+    3 *
+    model.value.hidden *
+    model.value.moeIntermediate *
+    averageBytesPerElement(scenario.snapshot.precision.expert)
+  );
 });
 
 const eplbRows = computed<EplbRow[]>(() => {
@@ -267,7 +283,7 @@ function runTab(): void {
         </div>
       </div>
       <div class="page-actions">
-        <select v-model="deviceId" aria-label="设备">
+        <select v-model="deviceId" aria-label="设备" @change="deviceTouched = true">
           <option v-for="device in scenario.devices" :key="device.id" :value="device.id">{{ device.name }}</option>
         </select>
         <button class="primary" :disabled="run.status === 'running' || run.status === 'partial'" @click="runTab">运行当前页签</button>

@@ -7,7 +7,7 @@ import { TOPOLOGIES, getTopology, listTopologies } from "./topologies";
 import { EFFICIENCIES, getEfficiency } from "./profiles";
 import { BF16_PRECISION, precisionOptionsFor } from "./precisions";
 export { SCENARIO_PRESETS, buildPreset } from "./presets";
-export { precisionOptionsFor } from "./precisions";
+export { precisionOptionsFor, declaredPrecisionFor } from "./precisions";
 
 export { DEVICES, MODELS, TOPOLOGIES, EFFICIENCIES };
 export { getDevice, getModel, getTopology, getEfficiency, listDevices, listModels, listTopologies };
@@ -133,6 +133,20 @@ export function validateSceneCatalog(scene: Scene): Reason[] {
           "E_CONTEXT_EXCEEDS_MODEL",
           "workload",
           `prefix+prompt+output=${requested} 超过模型上下文 ${model.maxContext}`,
+        ),
+      );
+    }
+  }
+  if (model?.precisionOptions?.length) {
+    const declared = model.precisionOptions.some(
+      (option) => JSON.stringify(option.precision) === JSON.stringify(scene.precision),
+    );
+    if (!declared) {
+      reasons.push(
+        reason(
+          "E_PRECISION_NOT_DECLARED",
+          "precision",
+          `${model.id} 的 config 未声明该精度组合；请从模型精度方案中选择`,
         ),
       );
     }

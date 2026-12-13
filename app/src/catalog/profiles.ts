@@ -84,8 +84,18 @@ export function removeCustomEfficiency(id: string): boolean {
 }
 
 export function registerEfficiency(profile: EfficiencyProfile): void {
+  if (isBuiltinEfficiency(profile.id)) {
+    throw new Error(`不能覆盖内置效率档 ${profile.id}`);
+  }
   EFFICIENCIES[profile.id] = profile;
   saveCustomEfficiencies();
+}
+
+function validEfficiencyNumbers(profile: Partial<EfficiencyProfile>): boolean {
+  return (["compute", "vector", "hbm", "l2", "network", "host"] as const).every((key) => {
+    const value = profile[key];
+    return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 1;
+  });
 }
 
 export function loadCustomEfficiencies(): void {
@@ -96,9 +106,21 @@ export function loadCustomEfficiencies(): void {
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return;
     for (const item of parsed) {
-      if (typeof item === "object" && item !== null && typeof (item as EfficiencyProfile).id === "string") {
-        EFFICIENCIES[(item as EfficiencyProfile).id] = item as EfficiencyProfile;
+      if (typeof item !== "object" || item === null) continue;
+      const profile = item as Partial<EfficiencyProfile>;
+      if (
+        typeof profile.id !== "string" ||
+        isBuiltinEfficiency(profile.id) ||
+        !validEfficiencyNumbers(profile)
+      ) {
+        continue;
       }
+      EFFICIENCIES[profile.id] = {
+        ...(profile as EfficiencyProfile),
+        label: typeof profile.label === "string" ? profile.label : profile.id,
+        assumed: Boolean(profile.assumed),
+        source: typeof profile.source === "string" ? profile.source : "本地存储效率档",
+      };
     }
   } catch {
     // Ignore corrupt local storage.

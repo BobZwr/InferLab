@@ -144,10 +144,18 @@ function sideOf(candidate: Candidate): PdSide {
 function kvBytesFor(scene: Scene, candidate: Candidate): number {
   const model = getModel(scene.modelId);
   const device = getDevice(candidate.deviceId);
-  const topology = getTopology(scene.topologyId);
+  const topology = getTopology(candidate.plan.topologyId);
   if (!model || !device || !topology) return 0;
   const precision = resolvePrecision(scene.precision, device);
-  const placement = buildPlacement(scene, model, device, topology, precision);
+  // KV size follows the candidate's actual TP/PCP/DCP layout, not the frozen
+  // scene baseline used to generate the candidate pool.
+  const placement = buildPlacement(
+    { ...scene, parallel: candidate.plan.parallel },
+    model,
+    device,
+    topology,
+    precision,
+  );
   return kvPerRequestBytes(
     placement,
     scene.workload.prompt + scene.runtime.prefixTokens,
@@ -165,6 +173,10 @@ export function searchPd(
   const linkBw = Math.max(0, options.linkGBs * 1e9 * netEff);
   const setupS = options.setupUs / 1e6;
   const maxSides = Math.max(1, options.maxSides ?? 12);
+  const speculativeTokens =
+    1 +
+    Math.max(0, scene.runtime.draftSteps) *
+      Math.min(1, Math.max(0, scene.runtime.draftAcceptance));
   const usable = (candidate: Candidate) =>
     candidate.status === "OK" || candidate.status === "SLO_FAIL";
   const pPool = pCandidates
@@ -210,7 +222,7 @@ export function searchPd(
         const handoffS = setupS + (pKvBytes > 0 ? pKvBytes / Math.max(1, linkBw) : 0);
         const serviceTtft =
           options.firstToken === "D"
-            ? (p.prefillBatchS ?? 0) + handoffS + (d.itlS ?? 0)
+            ? (p.prefillBatchS ?? 0) + handoffS + (d.itlS ?? 0) * speculativeTokens
             : p.serviceTtftS ?? p.prefillBatchS;
         const ttft =
           serviceTtft !== null && waitP.stable && waitP.wait !== null

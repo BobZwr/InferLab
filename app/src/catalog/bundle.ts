@@ -70,8 +70,9 @@ function importEfficiency(raw: unknown): EfficiencyProfile {
     throw new Error("资产包只接受非内置效率档");
   }
   for (const key of ["compute", "vector", "hbm", "l2", "network", "host"] as const) {
-    if (typeof profile[key] !== "number" || !Number.isFinite(profile[key])) {
-      throw new Error(`效率档 ${profile.id} 缺少 ${key}`);
+    const value = profile[key];
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > 1) {
+      throw new Error(`效率档 ${profile.id} 的 ${key} 必须在 (0,1]`);
     }
   }
   return profile;
