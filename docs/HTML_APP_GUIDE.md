@@ -205,9 +205,12 @@ file:///E:/.../app/dist/index.html#/operators
 
 ### 5.2 模型结构
 
+![模型结构](assets/structure.png)
+
 - **Input/Block/Output** 独立节点；PP>1 时显示真实 layer → stage 对照。
-- 层组按 attention/FFN 类型合并显示（如 `full/moe`、`linear/moe`）。
-- Block 内按真实顺序展示 RMSNorm、QKV、Attention、RoPE、KV Write、O 投影、TP AllReduce、MoE/FFN、Residual 等节点。
+- 层序是紧凑横向轨道：首尾各 4 层，中间折叠为 `L04–L35 / 32 层` 胶囊，避免 Output 被挤到下一行。
+- 层组按 attention/FFN 类型合并显示（如 `full attention` + `moe` + `×40 层`）。
+- Block 内按 **Attention / MoE(FFN)** 分组，以带编号的节点网格展示，顺序清晰且不再产生换行后的孤立箭头。
 - 点击节点跳到算子账；右侧列出融合机会和逐节点时间。
 - 注意：结构页的 **PP stage 跟随当前候选**，不是场景 baseline。
 

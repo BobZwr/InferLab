@@ -266,6 +266,19 @@ const yTicks = computed(() =>
 
 const legend = computed(() => props.series.filter((series) => series.points.length > 0));
 
+function legendLabel(label: string): string {
+  const max = 14;
+  let width = 0;
+  let output = "";
+  for (const char of label) {
+    const next = width + (char.charCodeAt(0) > 255 ? 2 : 1);
+    if (next > max) return `${output}…`;
+    width = next;
+    output += char;
+  }
+  return output;
+}
+
 function linePoints(series: PlotSeries): string {
   return series.points.map((point) => `${sx(point.x)},${sy(point.y)}`).join(" ");
 }
@@ -555,7 +568,7 @@ function onHover(event: PointerEvent): void {
     >
       <title>点击显示/隐藏 {{ item.label }}</title>
       <line x1="0" x2="14" y1="-3" y2="-3" :stroke="item.color" stroke-width="2" :stroke-dasharray="item.kind === 'dashed' ? '4 3' : undefined" />
-      <text x="19" y="0">{{ item.label }}</text>
+      <text x="19" y="0">{{ legendLabel(item.label) }}</text>
     </g>
     <g :clip-path="`url(#${clipId})`">
       <polyline

@@ -24,6 +24,24 @@ const stageMap = computed(() =>
     selected.value?.plan.parallel.pp ?? scenario.snapshot.parallel.pp,
   ),
 );
+const multiStage = computed(() => stageMap.value.length > 1);
+
+type RailItem =
+  | { kind: "layer"; layer: number }
+  | { kind: "gap"; from: number; to: number };
+
+const layerRail = computed<RailItem[]>(() => {
+  const total = layerCount.value;
+  const items: RailItem[] = [];
+  if (total <= 8) {
+    for (let layer = 0; layer < total; layer++) items.push({ kind: "layer", layer });
+    return items;
+  }
+  for (let layer = 0; layer < 4; layer++) items.push({ kind: "layer", layer });
+  items.push({ kind: "gap", from: 4, to: total - 5 });
+  for (let layer = total - 4; layer < total; layer++) items.push({ kind: "layer", layer });
+  return items;
+});
 
 const layerGroups = computed(() => {
   const spec = model.value;
@@ -55,14 +73,6 @@ const layerGroups = computed(() => {
   return groups;
 });
 
-const visibleLayers = computed(() => {
-  const total = layerCount.value;
-  if (total <= 10) return Array.from({ length: total }, (_, index) => index);
-  const head = Array.from({ length: 4 }, (_, index) => index);
-  const tail = Array.from({ length: 4 }, (_, index) => total - 4 + index);
-  return [...new Set([...head, -1, ...tail])];
-});
-
 function stageOf(layer: number): number {
   return stageMap.value.findIndex((layers) => layers.includes(layer));
 }
@@ -88,6 +98,46 @@ const fusion = computed(() =>
     item.id.includes(`/L${String(ui.selectedLayer).padStart(2, "0")}/`),
   ) ?? [],
 );
+
+interface OpGroup {
+  id: "attention" | "ffn";
+  label: string;
+  ops: OpCost[];
+}
+
+const opGroups = computed<OpGroup[]>(() => {
+  const ops = layerOps.value;
+  if (ops.length === 0) return [];
+  const ffnStart = ops.findIndex((op) => op.kind === "router" || op.kind === "gate_up");
+  const split = ffnStart < 0 ? ops.length : ffnStart;
+  const groups: OpGroup[] = [];
+  if (split > 0) {
+    groups.push({
+      id: "attention",
+      label:
+        model.value?.attention === "MLA"
+          ? "Attention · MLA"
+          : model.value?.attention === "GQA"
+            ? "Attention · GQA"
+            : "Attention",
+      ops: ops.slice(0, split),
+    });
+  }
+  if (split < ops.length) {
+    groups.push({
+      id: "ffn",
+      label: model.value?.ffn === "moe" ? "MoE / FFN" : "Feed Forward",
+      ops: ops.slice(split),
+    });
+  }
+  return groups;
+});
+
+function totalDuration(ops: OpCost[]): number {
+  return ops.reduce((sum, op) => sum + op.durationS, 0);
+}
+
+const layerTotalS = computed(() => totalDuration(layerOps.value));
 
 const labels: Record<string, string> = {
   tokenizer: "Tokenizer",
@@ -181,35 +231,55 @@ function isComm(op: OpCost): boolean {
           </div>
           <span class="tag">{{ scenario.snapshot.parallel.pp }} 个 PP stage</span>
         </div>
-        <div class="node-flow">
-          <button class="node" @click="ui.selectedLayer = -1">Input</button>
-          <span class="arrow">→</span>
-          <template v-for="layer in visibleLayers" :key="layer">
-            <span v-if="layer === -1" class="sub">⋯ ×{{ layerCount - 8 }} ⋯</span>
+        <div class="stage-rail">
+          <button
+            class="node edge-node"
+            :class="{ fused: ui.selectedLayer === -1 }"
+            @click="ui.selectedLayer = -1"
+          >
+            Input
+          </button>
+          <span class="rail-arrow">→</span>
+          <template v-for="item in layerRail" :key="item.kind === 'layer' ? `L${item.layer}` : `gap-${item.from}`">
             <button
-              v-else
-              class="node"
-              :class="{ fused: ui.selectedLayer === layer }"
-              @click="ui.selectedLayer = layer"
+              v-if="item.kind === 'layer'"
+              class="node rail-node"
+              :class="{ fused: ui.selectedLayer === item.layer }"
+              :title="`L${item.layer} · S${stageOf(item.layer)}`"
+              @click="ui.selectedLayer = item.layer"
             >
-              L{{ String(layer).padStart(2, "0") }}
-              <span class="sub">S{{ stageOf(layer) }}</span>
+              L{{ String(item.layer).padStart(2, "0") }}
+              <span v-if="multiStage" class="rail-stage">S{{ stageOf(item.layer) }}</span>
             </button>
+            <span v-else class="rail-gap" :title="`L${item.from}–L${item.to}，共 ${item.to - item.from + 1} 层`">
+              L{{ item.from }}–L{{ item.to }}
+              <span>{{ item.to - item.from + 1 }} 层</span>
+            </span>
+            <span class="rail-arrow">→</span>
           </template>
-          <span class="arrow">→</span>
-          <button class="node" @click="ui.selectedLayer = -2">Output</button>
+          <button
+            class="node edge-node"
+            :class="{ fused: ui.selectedLayer === -2 }"
+            @click="ui.selectedLayer = -2"
+          >
+            Output
+          </button>
         </div>
-        <div class="legend" style="margin-top: 8px">
+        <div class="stage-meta">
           <span v-for="(layers, index) in stageMap" :key="index">
             <span class="dot" style="background: var(--blue)"></span>
-            S{{ index }}: L{{ layers[0] }}–L{{ layers.at(-1) }}
+            S{{ index }} · L{{ layers[0] }}–L{{ layers.at(-1) }} · {{ layers.length }} 层
           </span>
         </div>
         <div class="section-title">层组</div>
-        <div class="chips">
-          <span v-for="group in layerGroups" :key="group.start" class="chip" :title="`${group.attention} / ${group.ffn}`">
-            L{{ group.start }}–L{{ group.end }} · {{ group.attention }}/{{ group.ffn }} ×{{ group.end - group.start + 1 }}
-          </span>
+        <div class="layer-group-list">
+          <div v-for="group in layerGroups" :key="group.start" class="layer-group-row">
+            <span class="layer-range">L{{ group.start }}–L{{ group.end }}</span>
+            <span class="tag">{{ group.attention === "linear" ? "linear attention" : "full attention" }}</span>
+            <span class="tag">{{ group.ffn }}</span>
+            <span class="sub">×{{ group.end - group.start + 1 }} 层</span>
+            <span v-if="group.window" class="tag muted">window {{ group.window }}</span>
+          </div>
         </div>
       </div>
 
@@ -220,52 +290,58 @@ function isComm(op: OpCost): boolean {
               <h2>{{ ui.selectedLayer === -1 ? "Input" : ui.selectedLayer === -2 ? "Output" : `L${String(ui.selectedLayer).padStart(2, "0")}` }} · Block</h2>
               <div class="sub">{{ ui.phase === "P" ? "Prefill" : "Decode" }} · 点击节点查看算子账</div>
             </div>
-            <span class="tag">{{ model?.ffn === "moe" ? "MoE" : "Dense" }} / {{ model?.attention }}</span>
-          </div>
-          <div v-if="ui.selectedLayer === -1">
-            <div class="node-flow">
-              <button v-for="op in inputOps" :key="op.id" class="node" @click="jump(op)">
-                {{ label(op) }} · {{ fmtUs(op.durationS) }}
-              </button>
-              <span v-if="inputOps.length === 0" class="sub">Decode 没有 Input 节点。</span>
+            <div class="row" style="gap: 6px">
+              <span class="tag">{{ model?.ffn === "moe" ? "MoE" : "Dense" }} / {{ model?.attention }}</span>
+              <span v-if="ui.selectedLayer >= 0" class="tag muted">{{ layerOps.length }} ops · {{ fmtUs(layerTotalS) }}</span>
             </div>
           </div>
+          <div v-if="ui.selectedLayer === -1">
+            <div class="op-grid">
+              <button v-for="(op, index) in inputOps" :key="op.id" class="op-card" @click="jump(op)">
+                <span class="op-index">{{ String(index + 1).padStart(2, "0") }}</span>
+                <span class="op-name">{{ label(op) }}</span>
+                <span class="op-time">{{ fmtUs(op.durationS) }}</span>
+              </button>
+            </div>
+            <div v-if="inputOps.length === 0" class="empty">Decode 没有 Input 节点。</div>
+          </div>
           <div v-else-if="ui.selectedLayer === -2">
-            <div class="node-flow">
-              <button v-for="op in outputOps" :key="op.id" class="node" @click="jump(op)">
-                {{ label(op) }} · {{ fmtUs(op.durationS) }}
+            <div class="op-grid">
+              <button v-for="(op, index) in outputOps" :key="op.id" class="op-card" @click="jump(op)">
+                <span class="op-index">{{ String(index + 1).padStart(2, "0") }}</span>
+                <span class="op-name">{{ label(op) }}</span>
+                <span class="op-time">{{ fmtUs(op.durationS) }}</span>
               </button>
             </div>
           </div>
           <div v-else>
-            <div class="nodes">
-              <div class="fuse">
-                <template v-for="(op, index) in layerOps" :key="op.id">
+            <div v-if="opGroups.length" class="op-groups">
+              <div v-for="group in opGroups" :key="group.id" class="op-group">
+                <div class="op-group-head">
+                  <span class="tag">{{ group.label }}</span>
+                  <span class="sub">{{ group.ops.length }} 个节点 · {{ fmtUs(totalDuration(group.ops)) }}</span>
+                </div>
+                <div class="op-grid">
                   <button
-                    v-if="index < 2"
-                    class="node"
+                    v-for="(op, index) in group.ops"
+                    :key="op.id"
+                    class="op-card"
                     :class="{ comm: isComm(op) }"
+                    :title="`${label(op)} · ${fmtUs(op.durationS)} · ${op.bound}`"
                     @click="jump(op)"
                   >
-                    {{ label(op) }}<br /><span class="sub">{{ fmtUs(op.durationS) }}</span>
+                    <span class="op-index">{{ String(index + 1).padStart(2, "0") }}</span>
+                    <span class="op-name">{{ label(op) }}</span>
+                    <span class="op-time">{{ fmtUs(op.durationS) }}</span>
                   </button>
-                </template>
+                </div>
               </div>
-              <span class="arrow">→</span>
-              <template v-for="(op, index) in layerOps" :key="`${op.id}-rest`">
-                <template v-if="index >= 2">
-                  <button class="node" :class="{ comm: isComm(op) }" @click="jump(op)">
-                    {{ label(op) }}<br /><span class="sub">{{ fmtUs(op.durationS) }}</span>
-                  </button>
-                  <span v-if="index < layerOps.length - 1" class="arrow">→</span>
-                </template>
-              </template>
             </div>
-            <div v-if="layerOps.length === 0" class="empty">
+            <div v-else class="empty">
               {{ ui.phase === "D" ? "该层没有 Decode 节点（检查 PP stage）" : "该层没有节点" }}
             </div>
           </div>
-          <div class="notice" style="margin-top: 10px">
+          <div class="hint-line">
             融合只消除有证据的启动与激活往返；FLOPs 不变。绿色节点是通信，必须在算子里区分两次 TP AllReduce。
           </div>
         </div>

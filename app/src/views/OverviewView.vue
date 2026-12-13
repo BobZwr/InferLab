@@ -175,7 +175,7 @@ const dSeries = computed<PlotSeries[]>(() => {
     }
     series.push({
       id: `d-${deviceId}`,
-      label: deviceId,
+      label: shortDeviceName(deviceId),
       color: deviceColor(deviceId, devices.value),
       kind: "scatter",
       points,
@@ -192,7 +192,7 @@ const dSeries = computed<PlotSeries[]>(() => {
         id: candidate.id,
         x: 1 / Math.max(1e-12, candidate.tpotS ?? 0),
         y: (candidate.outputTps ?? 0) / Math.max(1, candidate.cards),
-        label: `前沿 · ${candidate.deviceId}`,
+        label: `前沿 · ${shortDeviceName(candidate.deviceId)}`,
       })),
   });
   return series;
