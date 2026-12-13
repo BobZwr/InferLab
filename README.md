@@ -6,7 +6,7 @@ InferLab 是一个可复算、离线运行的大模型推理部署估算器。�
 
 ![总览与帕累托](docs/assets/overview.png)
 
-> 默认场景：DeepSeek-V4.1-Flash **W8A8（INT8）** + 8×Ascend 910C / **16 die**（每 die 64GB），Atlas 900 A3，**TP4 / DP4 / EP16，16 die**，预期模式，`assumed-v1` 效率档。16 个逻辑 die 刚好覆盖一个 A3 节点；PD 预算 32 die 按 2 节点枚举。910C 单 die 与效率档仍是推导/估算值。
+> 默认场景：DeepSeek-V4.1-Flash **W8A8（INT8）** + 8×Ascend 910C / **16 die**（每 die 64GB），Atlas 900 A3，**TP4 / DP4 / EP16，16 die**，**总 batch 256（DP4 × 64/副本）**，预期模式，`assumed-v1` 效率档。16 个逻辑 die 刚好覆盖一个 A3 节点；PD 预算 32 die 按 2 节点枚举。910C 单 die 与效率档仍是推导/估算值。
 
 | 可估算模型 | 硬件 | 测试 | 离线产物 |
 |---:|---:|---:|---:|
@@ -192,7 +192,7 @@ npm run build:offline
 
 | 预置 | 精度 | 说明 |
 |---|---|---|
-| **W8A8 · Atlas A3（默认）** | `w/a/expert = INT8`，`kv/q/linear = BF16` | 8×910C / 16 die（64GB/die）；TP4/PP1/DP4/EP16，16 die；PD 预算 32 die = 2 节点；910C die 为 `estimated` |
+| **W8A8 · Atlas A3（默认）** | `w/a/expert = INT8`，`kv/q/linear = BF16` | 8×910C / 16 die（64GB/die）；TP4/PP1/DP4/EP16；总 batch 256（64/副本）；PD 预算 32 die = 2 节点 |
 | 官方原生 FP8/FP4 | `w/a = FP8`，`expert/kv = FP4`，`q/linear = BF16` | 对应官方 `quantization_config`；TP8 / PP1 / DP4 / EP32，32 卡；H100/H200 的 FP4 回退到 FP8 |
 
 入口：顶部“更多”、资产管理页“预置场景”、场景配置 → 模型与精度。

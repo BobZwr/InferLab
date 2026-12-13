@@ -94,6 +94,7 @@ describe("real assets", () => {
     expect(scene.devices).toEqual(["huawei-ascend-910c-die-64gb"]);
     expect(scene.topologyId).toBe("huawei-atlas-900-a3");
     expect(scene.parallel).toMatchObject({ tp: 4, pp: 1, dp: 4, ep: 16 });
+    expect(scene.workload.batchPerReplica).toBe(64);
     expect(getTopology(scene.topologyId)?.cards).toBe(16);
     expect(getDevice(scene.devices[0])?.memoryLabel).toBe("64 GB / die");
     const candidate = estimateCandidate({ scene, deviceId: scene.devices[0] });

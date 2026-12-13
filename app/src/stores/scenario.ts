@@ -5,7 +5,7 @@ import { parseScene, SceneValidationError, createDefaultScene } from "../schema/
 import { hashObject } from "../schema/hash";
 import { createRealScene, listDevices, listModels, listTopologies, EFFICIENCIES, validateSceneCatalog } from "../catalog";
 
-const STORAGE_KEY = "llm-infer-estimator.scene.v4";
+const STORAGE_KEY = "llm-infer-estimator.scene.v5";
 
 function deepFreeze<T>(value: T): T {
   if (value && typeof value === "object") {
