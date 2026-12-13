@@ -1,14 +1,21 @@
 # LLM Inference Estimator · InferLab
 
-一个可复算、离线运行的大模型推理部署估算器。它不只给一个 QPS 数字，而是把结果拆到 **candidate → rank → layer → op → formula**，并严格隔离理论值、预期值和实测值。
+**给定模型、硬件、并行方式和工作负载，判断能不能部署、瓶颈在哪、需要多少卡。**
 
-![总览](docs/assets/overview.png)
+InferLab 是一个可复算、离线运行的大模型推理部署估算器。它不只给一个 QPS 数字，而是把结果拆到 **candidate → rank → layer → op → formula**，并严格隔离理论值、预期值和实测值。
 
-> 默认场景：DeepSeek-V4.1-Flash + H100/H200/B200，官方 FP8/FP4 精度，TP8/DP4/EP32 容量基线，预期模式，`assumed-v1` 效率档。图中的 TTFT/TPOT/显存均可下钻到算子和公式。
+![总览与帕累托](docs/assets/overview.png)
+
+> 默认场景：DeepSeek-V4.1-Flash + H100/H200/B200，官方 FP8/FP4 精度，TP8/DP4/EP32、32 卡容量基线，预期模式，`assumed-v1` 效率档。图中的 TTFT/TPOT/显存都可以继续下钻到算子和公式。
+
+| 可估算模型 | 硬件 | 测试 | 离线产物 |
+|---:|---:|---:|---:|
+| 5 + 2 待补 config | 10 台（8 datasheet / 2 estimated） | 81 tests · 8 E2E | 单文件约 1.6 MB |
 
 ## 目录
 
-- [项目定位](#项目定位)
+- [为什么是 InferLab](#为什么是-inferlab)
+- [界面一览](#界面一览)
 - [功能概览](#功能概览)
 - [系统架构](#系统架构)
 - [快速开始](#快速开始)
@@ -20,17 +27,32 @@
 - [已知限制与路线](#已知限制与路线)
 - [数据来源与许可](#数据来源与许可)
 
-## 项目定位
+## 为什么是 InferLab
 
-这个项目面向“给定模型、硬件、并行方式和工作负载，判断能否部署、瓶颈在哪、需要多少卡”的问题。
+大多数估算器停在“一个 QPS / 一个显存数字”。InferLab 更关心**这个数字从哪来、什么条件下成立、错了能否复算**。
 
-核心原则：
-
-1. **可追溯**：每个候选保存完整 plan，每个算子保存 shape、FLOPs、HBM/L2 流量、启动开销、公式 ID 和假设。
-2. **不猜**：缺设备规格返回 `UNKNOWN`，非法并行返回稳定错误码和字段路径，OOM/连接器不可用不会进入正常前沿。
+1. **可追溯**：每个候选保存完整 plan；每个算子保存 shape、FLOPs、HBM/L2 流量、启动开销、公式 ID 和假设。
+2. **不猜**：缺设备规格返回 `UNKNOWN`，非法并行返回稳定错误码和字段路径；OOM、连接器不可用不会混进正常前沿。
 3. **三线隔离**：理论值只保留物理上界；预期值读取效率档；实测值只进对比模块，不反向修改预测。
-4. **可复现**：规范化 JSON + SHA-256、稳定 candidateId、固定排序与随机种子；报告内嵌完整资产规格与哈希，可在另一台离线机器复算。
+4. **可复现**：规范化 JSON + SHA-256、稳定 candidateId、固定排序与随机种子；报告内嵌完整资产规格与哈希。
 5. **离线优先**：Hash 路由、相对资源、单文件内联；http(s) 下使用 Web Worker，`file://` 下自动回退主线程。
+
+## 界面一览
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/operators.png" alt="算子分析"><br><sub><b>算子账</b>：shape、循环、FLOPs、HBM/L2、强度、代入式与假设逐项可查。</sub></td>
+    <td width="50%"><img src="docs/assets/parallel.png" alt="并行策略"><br><sub><b>并行策略</b>：TP/PP/DP/PCP/DCP/EP 着色、域边框、通信组与层内放置。</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/assets/pd.png" alt="PD 分离配置"><br><sub><b>PD 分离</b>：预算、P/D 设备、KV 链路、首 token 与容量 KPI。</sub></td>
+    <td width="50%"><img src="docs/assets/pd-results.png" alt="PD 预算扫描"><br><sub><b>PD 寻优</b>：P:D 预算扫描曲线，以及 P/D/KV 三段容量的下包络。</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/assets/endtoend.png" alt="端到端 SLO"><br><sub><b>端到端 SLO</b>：复用已选配置扫描长度，TTFT/ITL/E2E 与独立 SLO 门限。</sub></td>
+    <td width="50%"><img src="docs/assets/replay.png" alt="真实数据集回放"><br><sub><b>请求回放</b>：JSON/JSONL/CSV/AgentX 导入、分位数、尾请求与显存可行率。</sub></td>
+  </tr>
+</table>
 
 ## 功能概览
 
@@ -46,8 +68,6 @@
 | 实测对比 | JSON/CSV 实测导入、同形状误差/达成率、67×7 精度矩阵、独立设备选择 |
 | 真实数据集 | JSON/JSONL/CSV/AgentX 导入、坏行隔离、合成流量种子、事件回放、分位数、尾请求 |
 | 资产管理 | 场景预置、模型 config 导入、设备/拓扑 JSON 导入、完整资产包导入导出、效率档导入、报告/场景再导入、硬件来源与校准状态 |
-
-![算子分析](docs/assets/operators.png)
 
 公共组件：
 
@@ -99,12 +119,12 @@ npm run dev          # http://127.0.0.1:5173
 
 ```bash
 npm run build:offline
-# 产物：app/dist/index.html（Worker inline）
+# 产物：app/dist/index.html（脚本/样式/Worker 已内联）
 ```
 
 双击 `dist/index.html` 即可断网运行；Worker 构造失败时自动回退主线程。
 
-> **不要直接双击 `app/index.html`。** 它是 Vite 的源码入口，只包含 `<script type="module" src="/src/main.ts">`，没有经过构建；用 `file://` 打开会白屏。开发模式请用 `npm run dev` 访问 `http://127.0.0.1:5173`；离线模式只打开构建产物 `app/dist/index.html`（约 1.6 MB，JS/CSS 已内联）。
+> **不要直接双击 `app/index.html`。** 它是 Vite 的源码入口，只包含 `<script type="module" src="/src/main.ts">`，没有经过构建；用 `file://` 打开会白屏。开发模式请用 `npm run dev` 访问 `http://127.0.0.1:5173`；离线模式只打开构建产物 `app/dist/index.html`（约 1.6 MB）。
 
 ### 为什么打开 index.html 是空白？
 
