@@ -62,17 +62,25 @@ export function importDevice(raw: unknown): DeviceSpec {
   if (DEVICES[id] && !id.startsWith("custom-device")) {
     throw new Error(`设备 ID ${id} 与内置设备冲突`);
   }
-  const supported = dtypeList(source, "supportedDtypes", ["BF16", "FP16"]);
-  const native = dtypeList(source, "nativeDtypes", supported);
+  const supportedRaw = dtypeList(source, "supportedDtypes", ["BF16", "FP16"]);
+  const nativeRaw = dtypeList(source, "nativeDtypes", supportedRaw);
   const dtypePeakRaw = obj(source.dtypePeak) ?? {};
   const dtypePeak: Partial<Record<DType, number>> = {};
-  for (const dtype of supported) {
+  for (const dtype of supportedRaw) {
     const explicit = dtypePeakRaw[dtype];
     if (typeof explicit === "number" && Number.isFinite(explicit) && explicit > 0) {
       dtypePeak[dtype] = explicit;
     } else if (dtype === "BF16" || dtype === "FP16") {
       dtypePeak[dtype] = denseFlops;
     }
+  }
+  // A dtype without a peak would silently fall back to the BF16 rate in
+  // peakFor(). Drop it from the executable set instead of pretending.
+  const dropped = supportedRaw.filter((dtype) => !dtypePeak[dtype]);
+  const supported = supportedRaw.filter((dtype) => dtypePeak[dtype]);
+  const native = nativeRaw.filter((dtype) => supported.includes(dtype));
+  if (supported.length === 0) {
+    throw new Error("设备没有可执行精度：请提供 BF16/FP16，或为声明的精度给出 dtypePeak");
   }
   const tileRaw = obj(source.tile) ?? {};
   const device: DeviceSpec = {
@@ -108,7 +116,12 @@ export function importDevice(raw: unknown): DeviceSpec {
       efficiencyProfileId: str(source, "efficiencyProfileId", "assumed-v1"),
       efficiencyStatus: "assumed",
       sourceUrls: typeof source.source === "string" ? [source.source] : [],
-      notes: ["用户导入；未经实测校准。"],
+      notes: [
+        "用户导入；未经实测校准。",
+        ...(dropped.length > 0
+          ? [`${dropped.join("/")} 未提供 dtypePeak，已从 supportedDtypes 移除。`]
+          : []),
+      ],
     },
   };
   return device;
@@ -224,7 +237,21 @@ export function loadCustomHardware(): void {
       const parsed = JSON.parse(deviceRaw) as unknown;
       if (Array.isArray(parsed)) {
         for (const item of parsed) {
-          if (obj(item)?.id) DEVICES[String((item as Record<string, unknown>).id)] = item as DeviceSpec;
+          const record = obj(item);
+          if (!record || typeof record.id !== "string" || !record.id.startsWith("custom-device-")) {
+            continue;
+          }
+          if (
+            typeof record.memoryBytes !== "number" ||
+            record.memoryBytes <= 0 ||
+            typeof record.denseFlops !== "number" ||
+            record.denseFlops <= 0 ||
+            typeof record.hbmBw !== "number" ||
+            record.hbmBw <= 0
+          ) {
+            continue;
+          }
+          DEVICES[record.id] = record as unknown as DeviceSpec;
         }
       }
     }
@@ -233,7 +260,25 @@ export function loadCustomHardware(): void {
       const parsed = JSON.parse(topologyRaw) as unknown;
       if (Array.isArray(parsed)) {
         for (const item of parsed) {
-          if (obj(item)?.id) TOPOLOGIES[String((item as Record<string, unknown>).id)] = item as TopologySpec;
+          const record = obj(item);
+          if (
+            !record ||
+            typeof record.id !== "string" ||
+            !record.id.startsWith("custom-topology-")
+          ) {
+            continue;
+          }
+          if (
+            typeof record.cards !== "number" ||
+            record.cards <= 0 ||
+            typeof record.cardsPerDomain !== "number" ||
+            record.cardsPerDomain <= 0 ||
+            typeof record.intraBw !== "number" ||
+            record.intraBw <= 0
+          ) {
+            continue;
+          }
+          TOPOLOGIES[record.id] = record as unknown as TopologySpec;
         }
       }
     }

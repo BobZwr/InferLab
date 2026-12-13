@@ -16,6 +16,41 @@ function svgSize(svg: SVGSVGElement): { width: number; height: number } {
   return { width, height };
 }
 
+const PRESENTATION_PROPS = [
+  "fill",
+  "fill-opacity",
+  "stroke",
+  "stroke-width",
+  "stroke-opacity",
+  "stroke-dasharray",
+  "stroke-linejoin",
+  "opacity",
+  "font-family",
+  "font-size",
+  "font-weight",
+  "text-anchor",
+  "dominant-baseline",
+] as const;
+
+/**
+ * The SVG on screen is styled by the document stylesheet. Serializing a clone
+ * drops that stylesheet (and CSS variables), so copy the resolved presentation
+ * values onto the clone before rasterizing.
+ */
+function inlinePresentationStyles(source: SVGSVGElement, clone: SVGSVGElement): void {
+  const sourceNodes = [source, ...Array.from(source.querySelectorAll<SVGElement>("*"))];
+  const cloneNodes = [clone, ...Array.from(clone.querySelectorAll<SVGElement>("*"))];
+  const count = Math.min(sourceNodes.length, cloneNodes.length);
+  for (let index = 0; index < count; index++) {
+    const computed = getComputedStyle(sourceNodes[index]);
+    const target = cloneNodes[index];
+    for (const prop of PRESENTATION_PROPS) {
+      const value = computed.getPropertyValue(prop);
+      if (value) target.setAttribute(prop, value.trim());
+    }
+  }
+}
+
 export async function exportSvgToPngBlob(
   svg: SVGSVGElement,
   options: PngOptions = {},
@@ -23,6 +58,7 @@ export async function exportSvgToPngBlob(
   const scale = Math.max(1, options.scale ?? 2);
   const { width, height } = svgSize(svg);
   const clone = svg.cloneNode(true) as SVGSVGElement;
+  inlinePresentationStyles(svg, clone);
   clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   clone.setAttribute("width", String(width));
   clone.setAttribute("height", String(height));

@@ -8,6 +8,7 @@ const ctx = self as unknown as {
 
 let cancelled = false;
 let currentRunId = "";
+let activeToken = 0;
 
 ctx.onmessage = (event: MessageEvent<RequestMsg>) => {
   const message = event.data;
@@ -15,11 +16,14 @@ ctx.onmessage = (event: MessageEvent<RequestMsg>) => {
     if (message.runId === currentRunId) cancelled = true;
     return;
   }
+  // Starting a new run invalidates the previous one even if its generator has
+  // not reached a cancellation check yet.
+  const token = ++activeToken;
   currentRunId = message.runId;
   cancelled = false;
   void executeJob(
     message,
     (reply) => ctx.postMessage(reply),
-    () => cancelled,
+    () => cancelled || token !== activeToken,
   );
 };

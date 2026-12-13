@@ -5,6 +5,7 @@ import type {
   Phase,
 } from "../../schema/types";
 import type { CompiledModel } from "./types";
+import { attentionKindAt } from "./compile";
 import type { Placement } from "../placement/ranks";
 import { groupMembers, rankOf } from "../placement/ranks";
 import { averageBytesPerElement, storageBytes } from "./shapes";
@@ -139,7 +140,7 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
   }
 
   for (const layerIndex of input.stageLayers) {
-    const layerKind = model.layerTypes[layerIndex] ?? "dense";
+    const layerKind = compiled.layers[layerIndex]?.kind ?? "dense";
     const ctx = makeCtx(layerIndex);
     if (model.engram?.layerIds.includes(layerIndex)) {
       const ngram = Math.max(1, model.engram.maxNgram);
@@ -170,7 +171,7 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
     add(norm1);
 
     const linearCfg = model.linearAttention;
-    const isLinear = model.attentionLayerTypes?.[layerIndex] === "linear" && linearCfg !== undefined;
+    const isLinear = attentionKindAt(model, layerIndex) === "linear" && linearCfg !== undefined;
     const localLinearKeyHeads = linearCfg ? Math.ceil(linearCfg.numKeyHeads / p.tp) : 0;
     const localLinearValueHeads = linearCfg ? Math.ceil(linearCfg.numValueHeads / p.tp) : 0;
     const linearQkvWidth = linearCfg
@@ -395,8 +396,10 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
         model.attention === "MLA" && model.mla
           ? model.mla.kvLoraRank + model.mla.ropeDim
           : localKv * (dq + dv);
+      // Ring allgather formula expects the total gathered buffer, not the local
+      // shard: every rank contributes localQueries and receives pcp×localQueries.
       const bytes = storageBytes(
-        (opBatch * localQueries * pcpDim) / Math.max(1, dcp),
+        (opBatch * localQueries * pcp * pcpDim) / Math.max(1, dcp),
         placement.precision.kv.storage,
       );
       add(

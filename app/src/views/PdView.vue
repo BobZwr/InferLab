@@ -61,7 +61,14 @@ const exampleSeries = computed<PlotSeries[]>(() => {
 
 const engineSeries = computed<PlotSeries[]>(() => {
   if (run.pdResults.length === 0) return [];
-  const sorted = [...run.pdResults].sort((a, b) => a.pBudget - b.pBudget);
+  // Several layouts can share a P budget; keep the best-Q row per budget so the
+  // line chart does not zigzag across unrelated candidates.
+  const bestByBudget = new Map<number, PdCandidate>();
+  for (const row of run.pdResults) {
+    const existing = bestByBudget.get(row.pBudget);
+    if (!existing || (row.q ?? -1) > (existing.q ?? -1)) bestByBudget.set(row.pBudget, row);
+  }
+  const sorted = [...bestByBudget.values()].sort((a, b) => a.pBudget - b.pBudget);
   const make = (id: string, label: string, color: string, pick: (row: PdCandidate) => number | null): PlotSeries => ({
     id,
     label,
@@ -131,12 +138,14 @@ watch(
 );
 
 function runPd(): void {
+  const usable = (candidate: (typeof run.candidates)[number]) =>
+    candidate.status === "OK" || candidate.status === "SLO_FAIL";
   const pCandidates = run.candidates
-    .filter((candidate) => candidate.deviceId === pDevice.value)
+    .filter((candidate) => candidate.deviceId === pDevice.value && usable(candidate))
     .sort((a, b) => (b.qps ?? 0) - (a.qps ?? 0))
     .slice(0, 24);
   const dCandidates = run.candidates
-    .filter((candidate) => candidate.deviceId === dDevice.value)
+    .filter((candidate) => candidate.deviceId === dDevice.value && usable(candidate))
     .sort((a, b) => (b.qps ?? 0) - (a.qps ?? 0))
     .slice(0, 24);
   const scene = {

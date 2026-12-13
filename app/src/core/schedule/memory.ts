@@ -1,5 +1,6 @@
 import type { MemoryBreakdown, MemoryTensor, Phase } from "../../schema/types";
 import { averageBytesPerElement, storageBytes } from "../ir/shapes";
+import { attentionKindAt, layerKindAt } from "../ir/compile";
 import type { Placement } from "../placement/ranks";
 
 export interface MemoryInput {
@@ -11,6 +12,10 @@ export interface MemoryInput {
   commBytes: number;
   expected: boolean;
   stageLayers: number[];
+  /** Global PP stage index; omit for a single-stage (legacy) estimate. */
+  stageIndex?: number;
+  /** Number of PP stages; omit for a single-stage (legacy) estimate. */
+  stageCount?: number;
 }
 
 interface Interval {
@@ -25,6 +30,10 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
   const { placement, phase } = input;
   const { model, precision } = placement;
   const p = placement.scene.parallel;
+  const stageIndex = input.stageIndex ?? 0;
+  const stageCount = input.stageCount ?? 1;
+  const isFirstStage = stageIndex === 0;
+  const isLastStage = stageIndex === stageCount - 1;
   const weightBytes = precision.weight.storage;
   const qStorage = precision.q.storage;
   const linearStorage = precision.linear.storage;
@@ -48,19 +57,19 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
     : 0;
   const linearOutDim = localLinearValueHeads * (linearCfg?.valueHeadDim ?? 0);
   const fullLayerCount = input.stageLayers.filter(
-    (layer) => model.attentionLayerTypes?.[layer] !== "linear",
+    (layer) => attentionKindAt(model, layer) !== "linear",
   ).length;
   const linearLayerCount = input.stageLayers.length - fullLayerCount;
 
-  let weightElements = localVocab * model.hidden;
+  let weightElements = isFirstStage ? localVocab * model.hidden : 0;
   let qWeightElements = 0;
   let linearWeightElements = 0;
   let expertWeightElements = 0;
-  if (!model.tieEmbedding) weightElements += localVocab * model.hidden;
+  if (!model.tieEmbedding && isLastStage) weightElements += localVocab * model.hidden;
   for (const layerIndex of input.stageLayers) {
-    const kind = model.layerTypes[layerIndex] ?? "dense";
+    const kind = layerKindAt(model, layerIndex);
     weightElements += 2 * model.hidden;
-    if (model.attentionLayerTypes?.[layerIndex] === "linear" && linearCfg) {
+    if (attentionKindAt(model, layerIndex) === "linear" && linearCfg) {
       linearWeightElements += model.hidden * linearQkvWidth + linearOutDim * model.hidden;
     } else if (model.attention === "MLA" && mla) {
       qWeightElements += model.hidden * mla.qLoraRank + mla.qLoraRank * localQ * dq;
@@ -81,7 +90,7 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
       weightElements += 3 * model.hidden * localI;
     }
   }
-  weightElements += model.hidden;
+  if (isLastStage) weightElements += model.hidden;
 
   const kvDivisor = Math.max(1, p.dcp * (phase === "P" ? p.pcp : 1));
   const kvDim =
@@ -120,7 +129,7 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
       : (model.qGate ? 2 : 1) * localQ * dq + 2 * localKv * dq;
 
   for (let i = 0; i < input.stageLayers.length; i++) {
-    const kind = model.layerTypes[input.stageLayers[i]] ?? "dense";
+    const kind = layerKindAt(model, input.stageLayers[i]);
     const add = (name: string, elements: number, lifetime = 2) => {
       const bytes = elements * actBytesPerElement;
       tensors.push({
@@ -134,7 +143,7 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
     };
     add("hidden", tokens * model.hidden, 3);
     add("norm1", tokens * model.hidden);
-    const linearLayer = model.attentionLayerTypes?.[input.stageLayers[i]] === "linear" && linearCfg;
+    const linearLayer = attentionKindAt(model, input.stageLayers[i]) === "linear" && linearCfg;
     add("qkv", tokens * (linearLayer ? linearQkvWidth : fullQkv), 3);
     add("attention", tokens * (linearLayer ? linearOutDim : localQ * dv), 2);
     add("o", tokens * model.hidden, 2);
@@ -157,7 +166,9 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
     add("res2", tokens * model.hidden, 2);
   }
   cursor += 1;
-  tensors.push({ id: "final_norm", kind: "active", bytes: tokens * model.hidden * actBytesPerElement, born: cursor, lastUse: cursor + 2 });
+  if (isLastStage) {
+    tensors.push({ id: "final_norm", kind: "active", bytes: tokens * model.hidden * actBytesPerElement, born: cursor, lastUse: cursor + 2 });
+  }
   cursor += 2;
   const activeEvents = tensors
     .filter((tensor) => tensor.kind === "active")

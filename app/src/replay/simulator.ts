@@ -122,14 +122,26 @@ class MinHeap {
   }
 }
 
-function kvBytesFor(scene: Scene, candidate: Candidate, tokens: number): number {
+function placementFor(scene: Scene, candidate: Candidate) {
   const model = getModel(scene.modelId);
   const device = getDevice(candidate.deviceId);
   const topology = getTopology(candidate.plan.topologyId);
-  if (!model || !device || !topology) return 0;
+  if (!model || !device || !topology) return null;
   const precision = resolvePrecision(scene.precision, device);
-  const placement = buildPlacement(scene, model, device, topology, precision);
-  return kvPerRequestBytes(placement, tokens);
+  return buildPlacement(
+    { ...scene, parallel: candidate.plan.parallel },
+    model,
+    device,
+    topology,
+    precision,
+  );
+}
+
+function kvCapacity(candidate: Candidate): number {
+  const device = getDevice(candidate.deviceId);
+  if (!device) return 0;
+  const weights = candidate.peakBreakdown?.weightsBytes ?? 0;
+  return Math.max(0, device.memoryBytes - weights);
 }
 
 function percentile(values: number[]): Percentiles {
@@ -177,9 +189,26 @@ export function simulateReplay(
   const pInstances = Math.max(1, plan.pInstances ?? 1);
   const dInstances = Math.max(1, plan.dInstances ?? 1);
   const usedCards = pReplicaCards * pInstances + (plan.mode === "split" ? dReplicaCards * dInstances : 0);
-  const device = getDevice(pService.deviceId);
-  const weights = pService.peakBreakdown?.weightsBytes ?? 0;
-  const availableKv = Math.max(0, (device?.memoryBytes ?? 0) - weights);
+  const pPlacement = placementFor(scene, pService);
+  const dPlacement = plan.mode === "split" ? placementFor(scene, dService) : null;
+  if (!pPlacement || (plan.mode === "split" && !dPlacement)) {
+    throw new EstimatorError(
+      ErrorCodes.unknownDevice,
+      "replay.placement",
+      "回放候选的设备/拓扑不在当前目录中",
+    );
+  }
+  const kvFor = (tokens: number): number => {
+    const pKv = kvPerRequestBytes(pPlacement, tokens);
+    const dKv = dPlacement ? kvPerRequestBytes(dPlacement, tokens) : pKv;
+    return Math.max(pKv, dKv);
+  };
+  // Split replay keeps a single software KV gauge. Use the smaller of the P/D
+  // usable capacities so the estimate stays conservative when the two devices
+  // differ.
+  const pCapacity = kvCapacity(pService);
+  const dCapacity = dPlacement ? kvCapacity(dService) : pCapacity;
+  const availableKv = plan.mode === "split" ? Math.min(pCapacity, dCapacity) : pCapacity;
   const pingMs = plan.mode === "split" ? (scene.pd.setupUs / 1000) : 0;
   const linkBw = Math.max(1, scene.pd.linkGBs * 1e9);
 
@@ -192,7 +221,10 @@ export function simulateReplay(
     Math.max(1e-9, decodeBaseS * (Math.max(1, count) / batchD));
 
   const states = new Map<string, SimRequest>();
-  const order: SimRequest[] = requests.map((rec) => {
+  const orderedRequests = [...requests].sort(
+    (a, b) => a.arrivalMs - b.arrivalMs || a.line - b.line,
+  );
+  const order: SimRequest[] = orderedRequests.map((rec) => {
     const cached =
       rec.prefixId !== null
         ? Math.min(prefixHitTokens(prefixTokens, blockTokens), Math.max(0, rec.inputTokens - 1))
@@ -210,7 +242,7 @@ export function simulateReplay(
       lastTokenAt: null,
       finishAt: null,
       itl: [],
-      kvBytes: kvBytesFor(scene, pService, rec.inputTokens + rec.outputTokens),
+      kvBytes: kvFor(rec.inputTokens + rec.outputTokens),
     };
     states.set(rec.id, request);
     return request;
@@ -251,7 +283,7 @@ export function simulateReplay(
   if (prefixTokens > 0) {
     warnings.push("Prefix 命中按 blockTokens 对齐，至少重算末 token；远端加载排队未模拟。");
   }
-  if (requests.some((request) => request.synthetic)) {
+  if (orderedRequests.some((request) => request.synthetic)) {
     warnings.push("请求集含合成流量；统计不能冒充原始 trace。");
   }
 
@@ -277,7 +309,8 @@ export function simulateReplay(
   const enterDecodeOrTransfer = (request: SimRequest) => {
     if (plan.mode === "split") {
       request.state = "transferring";
-      const bytes = request.kvBytes;
+      // Only the prompt KV exists at handoff; generated-token KV is produced on D.
+      const bytes = kvPerRequestBytes(pPlacement, request.rec.inputTokens);
       const transferS = (bytes / linkBw) * 1000 + pingMs;
       const start = Math.max(now, linkFreeAt);
       linkFreeAt = start + transferS;
@@ -543,7 +576,7 @@ export function simulateReplay(
     memoryFeasible,
     admitted,
     observationMs,
-    synthetic: requests.some((request) => request.synthetic),
+    synthetic: orderedRequests.some((request) => request.synthetic),
     events: timeline,
     tail,
     warnings,
