@@ -32,6 +32,8 @@ describe("integration", () => {
     expect(typeof report.assetHash).toBe("string");
     expect(validateReport(report).errors).toEqual([]);
     expect((report.selected as Record<string, unknown>).opCosts).toBeTruthy();
+    expect(typeof (report.selected as Record<string, unknown>).prefillMfu).toBe("number");
+    expect(typeof (report.selected as Record<string, unknown>).decodeMbu).toBe("number");
     expect(JSON.stringify(report)).not.toContain("rawPrompt");
   });
 

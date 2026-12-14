@@ -24,6 +24,7 @@ import { resolvePrecision, averageBytesPerElement } from "./ir/shapes";
 import { buildStageOps, type StageOpsResult } from "./ir/ops";
 import { estimateMemory } from "./schedule/memory";
 import { pipelineLatency, pipelineTime } from "./schedule/timeline";
+import { phaseUtilization } from "./metrics";
 
 export interface EstimateOptions {
   scene: Scene;
@@ -137,6 +138,10 @@ function failedCandidate(
     stageTimesS: [],
     prefillBatchS: null,
     decodeBatchS: null,
+    prefillMfu: null,
+    prefillMbu: null,
+    decodeMfu: null,
+    decodeMbu: null,
     utilization: null,
     queueStable: false,
     bottleneck: null,
@@ -457,6 +462,8 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
       ...pResults.flatMap((result) => result.savings),
       ...dResults.flatMap((result) => result.savings),
     ];
+    const prefillUtil = phaseUtilization(allOps, device, "P");
+    const decodeUtil = phaseUtilization(allOps, device, "D");
     const bottleneck = dominantBound(boundTotals(allOps));
     const reasons: Reason[] = [];
     let status: Status = "OK";
@@ -546,6 +553,10 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
       stageTimesS: stageTimesP,
       prefillBatchS: prefillPipelineS,
       decodeBatchS: decodePipelineS,
+      prefillMfu: prefillUtil.mfu,
+      prefillMbu: prefillUtil.mbu,
+      decodeMfu: decodeUtil.mfu,
+      decodeMbu: decodeUtil.mbu,
       utilization: queueStable ? rho : null,
       queueStable,
       bottleneck,

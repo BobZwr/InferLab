@@ -19,7 +19,12 @@ export interface EplbRow {
   extraReplicaBytes: number;
 }
 
-function loadsFor(tokens: number, experts: number, topK: number, skew: number): number[] {
+export function expertLoadsFor(
+  tokens: number,
+  experts: number,
+  topK: number,
+  skew: number,
+): number[] {
   const assignments = tokens * topK;
   const raw = Array.from({ length: experts }, (_, index) => {
     const normalized = experts <= 1 ? 0 : (index / (experts - 1)) * 2 - 1;
@@ -27,6 +32,10 @@ function loadsFor(tokens: number, experts: number, topK: number, skew: number): 
   });
   const total = raw.reduce((sum, value) => sum + value, 0);
   return raw.map((value) => (assignments * value) / total);
+}
+
+function loadsFor(tokens: number, experts: number, topK: number, skew: number): number[] {
+  return expertLoadsFor(tokens, experts, topK, skew);
 }
 
 export function eplbScan(options: EplbOptions): EplbRow[] {

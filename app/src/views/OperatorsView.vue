@@ -5,6 +5,7 @@ import { useRunStore } from "../stores/run";
 import { useUiStore } from "../stores/ui";
 import { getModel, getDevice } from "../catalog";
 import { estimateCandidate } from "../core/engine";
+import { opMbu, opMfu, opPeakFlops, phaseUtilization } from "../core/metrics";
 import { fmtBytes, fmtMs, fmtNumber, fmtPct, fmtUs, formatShape } from "../ui/format";
 import ChartFrame from "../components/ChartFrame.vue";
 import SvgPlot, { type PlotSeries } from "../components/SvgPlot.vue";
@@ -141,9 +142,6 @@ const batchSeries = computed<PlotSeries[]>(() => {
 
 const opRows = computed(() =>
   layerOps.value.map((op, index) => {
-    const duration = Math.max(1e-15, op.durationS);
-    const peak = device.value?.denseFlops ?? 1;
-    const bandwidth = device.value?.hbmBw ?? 1;
     return {
       __id: op.id,
       __selected: selectedOp.value?.id === op.id,
@@ -155,8 +153,8 @@ const opRows = computed(() =>
       hbm: op.hbmBytes,
       l2: op.l2Bytes,
       intensity: op.hbmBytes > 0 ? op.flops / op.hbmBytes : null,
-      computeUtil: op.flops > 0 ? op.flops / (peak * duration) : null,
-      bwUtil: op.hbmBytes > 0 ? op.hbmBytes / (bandwidth * duration) : null,
+      mfu: device.value ? opMfu(device.value, op) : null,
+      mbu: device.value ? opMbu(device.value, op) : null,
       bound: op.bound,
       duration: op.durationS,
       formula: op.formulaId,
@@ -173,12 +171,102 @@ const opColumns: Column[] = [
   { key: "hbm", label: "HBM", align: "right", format: (row) => fmtBytes(row.hbm as number) },
   { key: "l2", label: "L2", align: "right", format: (row) => fmtBytes(row.l2 as number) },
   { key: "intensity", label: "强度", align: "right", format: (row) => fmtNumber(row.intensity as number, 1) },
-  { key: "computeUtil", label: "算力利用", align: "right", format: (row) => fmtPct(row.computeUtil as number) },
-  { key: "bwUtil", label: "带宽利用", align: "right", format: (row) => fmtPct(row.bwUtil as number) },
+  { key: "mfu", label: "MFU", align: "right", format: (row) => fmtPct(row.mfu as number) },
+  { key: "mbu", label: "MBU", align: "right", format: (row) => fmtPct(row.mbu as number) },
   { key: "bound", label: "瓶颈" },
   { key: "duration", label: "时间", align: "right", format: (row) => fmtUs(row.duration as number) },
   { key: "formula", label: "公式" },
 ];
+
+const layerEfficiency = computed(() => {
+  if (!selected.value || !device.value || !model.value) return [];
+  const byLayer = new Map<number, OpCost[]>();
+  for (const op of selected.value.opCosts) {
+    if (op.phase !== ui.phase) continue;
+    const list = byLayer.get(op.layer) ?? [];
+    list.push(op);
+    byLayer.set(op.layer, list);
+  }
+  return Array.from({ length: model.value.numLayers }, (_, layer) => {
+    const utilization = phaseUtilization(byLayer.get(layer) ?? [], device.value!, ui.phase);
+    return { layer, mfu: utilization.mfu, mbu: utilization.mbu };
+  });
+});
+
+const layerEfficiencySeries = computed<PlotSeries[]>(() => {
+  const mfuPoints = layerEfficiency.value
+    .filter((row) => row.mfu !== null)
+    .map((row) => ({ x: row.layer, y: row.mfu as number, label: `L${row.layer}\nMFU ${fmtPct(row.mfu)}` }));
+  const mbuPoints = layerEfficiency.value
+    .filter((row) => row.mbu !== null)
+    .map((row) => ({ x: row.layer, y: row.mbu as number, label: `L${row.layer}\nMBU ${fmtPct(row.mbu)}` }));
+  return [
+    { id: "layer-mfu", label: "MFU", color: "#365ee9", kind: "line", points: mfuPoints },
+    { id: "layer-mbu", label: "MBU", color: "#06a390", kind: "line", points: mbuPoints },
+  ];
+});
+
+const kindEfficiencyRows = computed(() => {
+  if (!device.value) return [];
+  const totalDuration = allLayers.value.reduce((sum, op) => sum + op.durationS, 0);
+  const groups = new Map<
+    string,
+    { kind: string; count: number; flops: number; hbm: number; duration: number; ideal: number }
+  >();
+  for (const op of allLayers.value) {
+    const entry = groups.get(op.kind) ?? {
+      kind: label(op),
+      count: 0,
+      flops: 0,
+      hbm: 0,
+      duration: 0,
+      ideal: 0,
+    };
+    entry.count++;
+    entry.flops += op.flops;
+    entry.hbm += op.hbmBytes;
+    entry.duration += op.durationS;
+    const peak = opPeakFlops(device.value, op);
+    if (peak && op.flops > 0) entry.ideal += op.flops / peak;
+    groups.set(op.kind, entry);
+  }
+  return [...groups.values()]
+    .map((entry) => ({
+      kind: entry.kind,
+      count: entry.count,
+      share: totalDuration > 0 ? entry.duration / totalDuration : null,
+      flops: entry.flops,
+      hbm: entry.hbm,
+      duration: entry.duration,
+      mfu: entry.duration > 0 && entry.ideal > 0 ? entry.ideal / entry.duration : null,
+      mbu:
+        entry.duration > 0 && entry.hbm > 0
+          ? entry.hbm / (device.value!.hbmBw * entry.duration)
+          : null,
+    }))
+    .sort((a, b) => b.duration - a.duration);
+});
+
+const kindColumns: Column[] = [
+  { key: "kind", label: "算子类型" },
+  { key: "count", label: "节点", align: "right" },
+  { key: "share", label: "时间占比", align: "right", format: (row) => fmtPct(row.share as number) },
+  { key: "duration", label: "时间", align: "right", format: (row) => fmtUs(row.duration as number) },
+  { key: "flops", label: "FLOPs", align: "right", format: (row) => fmtNumber(row.flops as number) },
+  { key: "hbm", label: "HBM", align: "right", format: (row) => fmtBytes(row.hbm as number) },
+  { key: "mfu", label: "MFU", align: "right", format: (row) => fmtPct(row.mfu as number) },
+  { key: "mbu", label: "MBU", align: "right", format: (row) => fmtPct(row.mbu as number) },
+];
+
+function pctFormat(value: number): string {
+  return `${(value * 100).toFixed(0)}%`;
+}
+
+function layerFormat(value: number): string {
+  const layer = Math.round(value);
+  if (!model.value || layer < 0 || layer >= model.value.numLayers) return "";
+  return `L${layer}`;
+}
 
 function selectRow(row: Record<string, unknown>): void {
   const id = row.__id;
@@ -234,6 +322,8 @@ FLOPs   {{ fmtNumber(selectedOp.flops) }}
 HBM     {{ fmtBytes(selectedOp.hbmBytes) }}
 L2      {{ fmtBytes(selectedOp.l2Bytes) }}
 wire    {{ fmtBytes(selectedOp.wireBytes) }}
+MFU     {{ fmtPct(device ? opMfu(device, selectedOp) : null) }}
+MBU     {{ fmtPct(device ? opMbu(device, selectedOp) : null) }}
 time    {{ fmtUs(selectedOp.durationS) }}</pre>
             <div class="section-title">代入式</div>
             <div class="formula">
@@ -281,6 +371,34 @@ time    {{ fmtUs(selectedOp.durationS) }}</pre>
         clickable
         filename="operator-ledger"
         @select="selectRow"
+      />
+
+      <div class="grid" style="grid-template-columns: 1fr; margin-top: 16px">
+        <ChartFrame
+          title="逐层 MFU / MBU"
+          :subtitle="`${ui.phase === 'P' ? 'Prefill' : 'Decode'} · 按层汇总算子账效率；空心点不代表缺少数据`"
+          filename="layer-efficiency"
+          :height="320"
+        >
+          <SvgPlot
+            v-if="layerEfficiencySeries.some((series) => series.points.length)"
+            :series="layerEfficiencySeries"
+            x-label="Layer"
+            y-label="Utilization"
+            :x-format="layerFormat"
+            :y-format="pctFormat"
+            :height="300"
+          />
+          <div v-else class="chart-empty">当前阶段没有可汇总的层</div>
+        </ChartFrame>
+      </div>
+
+      <CostTable
+        title="按算子类型聚合效率"
+        :columns="kindColumns"
+        :rows="kindEfficiencyRows"
+        row-key="kind"
+        filename="operator-kind-efficiency"
       />
     </template>
   </div>

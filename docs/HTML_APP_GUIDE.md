@@ -221,10 +221,10 @@ file:///E:/.../app/dist/index.html#/operators
 - 顶部切 Prefill/Decode、选层号（Input/Output/层）。
 - 左卡片：shape、dtype、calls、FLOPs、HBM/L2/wire、时间、代入式 `inputs`、假设、来源节点。
 - 右卡片：当前层瓶颈构成、ITL 随 Batch 曲线。
-- 下方逐算子账：强度、算力/带宽利用率、瓶颈、公式 ID。
+- 下方逐算子账：强度、MFU、MBU、瓶颈、公式 ID。
 - 点表格行切换当前算子；“返回层序”跳回结构页。
 
-读法建议：先看 `bound`，再看 `durationS`，最后对照 `inputs` 和 `assumptions`。**利用率是按原始硬件峰值算的展示值，不包含效率档折算**，所以可能出现超过 100%。
+读法建议：先看 `bound`，再看 `durationS`，最后对照 `inputs` 和 `assumptions`。**MFU 按算子实际计算精度选峰值，分母是算子账时长，已包含效率档和 launch；它是账内效率，不是集群端到端 MFU，也可能因模型近似超过 100%。**
 
 ### 5.4 并行策略
 
@@ -260,6 +260,8 @@ file:///E:/.../app/dist/index.html#/operators
 - “运行当前页签”按当前页签发一个独立任务；取消后保留已完成点。
 - 硬件页：compute/vector/HBM/L2/capacity/comm 倍率；图例可点显隐。
 - 序列页：x 轴为对数；只复用已选配置，不逐点重新寻优。
+- 顶部“效率 P/D”切换 MFU/MBU 的统计阶段；序列/EP/Batch/精度页会多一条 MFU/MBU 曲线。
+- 扫描点表包含 TTFT、输出/卡、MFU、MBU、瓶颈、显存和卡数。
 - EPLB：静态负载/丢弃率/不均衡表，不进入引擎搜索。
 
 ### 5.7 端到端 SLO

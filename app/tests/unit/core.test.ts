@@ -9,6 +9,7 @@ import { resolvePrecision, storageBytes } from "../../src/core/ir/shapes";
 import { getDevice, getModel, getTopology } from "../../src/catalog";
 import { gemmCost } from "../../src/core/cost/gemm";
 import { attentionCost } from "../../src/core/cost/attention";
+import { opMbu, opMfu } from "../../src/core/metrics";
 import { EFFICIENCIES } from "../../src/catalog/profiles";
 
 describe("hash", () => {
@@ -71,6 +72,8 @@ describe("smoke scene", () => {
     expect(Number((op.flops / op.hbmBytes).toFixed(2))).toBe(42.67);
     expect(op.computeS).toBeCloseTo(4194304 / 10e12, 12);
     expect(op.durationS).toBeCloseTo(1.5e-6 + 4194304 / 10e12, 12);
+    expect(opMfu(device, op)).toBeCloseTo(4194304 / (10e12 * op.durationS), 6);
+    expect(opMbu(device, op)).toBeCloseTo(98304 / (500e9 * op.durationS), 6);
   });
 
   it("does not double-count the group factor in grouped GEMM L2 traffic", () => {
@@ -156,5 +159,9 @@ describe("smoke scene", () => {
     expect(candidate.ttftS).not.toBeNull();
     expect(candidate.tpotS).not.toBeNull();
     expect(candidate.plan.usedCards).toBe(2);
+    expect(candidate.prefillMfu).not.toBeNull();
+    expect(candidate.prefillMfu!).toBeGreaterThan(0);
+    expect(candidate.decodeMbu).not.toBeNull();
+    expect(candidate.decodeMbu!).toBeGreaterThan(0);
   });
 });

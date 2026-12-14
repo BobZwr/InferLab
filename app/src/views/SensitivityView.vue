@@ -4,7 +4,7 @@ import { useScenarioStore } from "../stores/scenario";
 import { useRunStore } from "../stores/run";
 import { useUiStore } from "../stores/ui";
 import { getModel, precisionOptionsFor } from "../catalog";
-import { eplbScan, type EplbRow } from "../search/eplb";
+import { eplbScan, expertLoadsFor, type EplbRow } from "../search/eplb";
 import ChartFrame from "../components/ChartFrame.vue";
 import SvgPlot, { type PlotSeries } from "../components/SvgPlot.vue";
 import CostTable, { type Column } from "../components/CostTable.vue";
@@ -20,6 +20,7 @@ const tab = ref<"hardware" | "sequence" | "ep" | "batch" | "precision" | "eplb">
 const deviceId = ref(run.selectedCandidate?.deviceId ?? scenario.snapshot.devices[0] ?? "");
 const capacityFactor = ref(1.25);
 const skew = ref(0.6);
+const effPhase = ref<"P" | "D">("P");
 const deviceTouched = ref(false);
 
 watch(
@@ -162,6 +163,38 @@ ${row.candidate.status}`,
   }));
 });
 
+const efficiencySeries = computed<PlotSeries[]>(() => {
+  if (tab.value === "hardware" || tab.value === "eplb") return [];
+  const metric = tab.value;
+  const points = rows.value
+    .filter((row) => row.metric === metric)
+    .sort((a, b) => a.x - b.x);
+  const mfu = points
+    .filter((row) => (effPhase.value === "P" ? row.candidate.prefillMfu : row.candidate.decodeMfu) !== null)
+    .map((row) => ({
+      x: row.x,
+      y:
+        (effPhase.value === "P" ? row.candidate.prefillMfu : row.candidate.decodeMfu) ?? 0,
+      label: `${row.label}\nMFU ${fmtPct(effPhase.value === "P" ? row.candidate.prefillMfu : row.candidate.decodeMfu)}`,
+    }));
+  const mbu = points
+    .filter((row) => (effPhase.value === "P" ? row.candidate.prefillMbu : row.candidate.decodeMbu) !== null)
+    .map((row) => ({
+      x: row.x,
+      y:
+        (effPhase.value === "P" ? row.candidate.prefillMbu : row.candidate.decodeMbu) ?? 0,
+      label: `${row.label}\nMBU ${fmtPct(effPhase.value === "P" ? row.candidate.prefillMbu : row.candidate.decodeMbu)}`,
+    }));
+  return [
+    { id: "mfu", label: "MFU", color: "#365ee9", kind: "line", points: mfu },
+    { id: "mbu", label: "MBU", color: "#06a390", kind: "line", points: mbu },
+  ];
+});
+
+function efficiencyFormat(value: number): string {
+  return `${(value * 100).toFixed(0)}%`;
+}
+
 const sensitivityTableRows = computed(() =>
   rows.value.map((row: SensitivityRow) => ({
     __id: row.id,
@@ -170,6 +203,9 @@ const sensitivityTableRows = computed(() =>
     status: row.candidate.status,
     ttft: row.candidate.ttftS,
     output: row.candidate.outputTps === null ? null : row.candidate.outputTps / Math.max(1, row.candidate.cards),
+    mfu: effPhase.value === "P" ? row.candidate.prefillMfu : row.candidate.decodeMfu,
+    mbu: effPhase.value === "P" ? row.candidate.prefillMbu : row.candidate.decodeMbu,
+    bottleneck: row.candidate.bottleneck,
     peak: row.candidate.peakBytes,
     cards: row.candidate.cards,
   })),
@@ -181,6 +217,9 @@ const sensitivityColumns: Column[] = [
   { key: "status", label: "状态" },
   { key: "ttft", label: "TTFT", align: "right", format: (row) => (row.ttft === null ? "—" : `${((row.ttft as number) * 1000).toFixed(1)} ms`) },
   { key: "output", label: "输出/卡", align: "right", format: (row) => fmtTps(row.output as number | null) },
+  { key: "mfu", label: "MFU", align: "right", format: (row) => fmtPct(row.mfu as number | null) },
+  { key: "mbu", label: "MBU", align: "right", format: (row) => fmtPct(row.mbu as number | null) },
+  { key: "bottleneck", label: "瓶颈" },
   { key: "peak", label: "显存", align: "right", format: (row) => fmtBytes(row.peak as number | null) },
   { key: "cards", label: "卡", align: "right" },
 ];
@@ -232,6 +271,61 @@ const eplbColumns: Column[] = [
   { key: "meanLoad", label: "均值", align: "right", format: (row) => fmtNumber(row.meanLoad as number, 1) },
   { key: "extra", label: "额外副本", align: "right", format: (row) => fmtBytes(row.extra as number) },
 ];
+
+const eplbColors = ["#365ee9", "#06a390", "#965ed9", "#f0a044", "#cd5a87", "#7b8ba3"];
+
+const eplbDropSeries = computed<PlotSeries[]>(() => {
+  const groups = new Map<number, EplbRow[]>();
+  for (const row of eplbRows.value) {
+    const list = groups.get(row.skew) ?? [];
+    list.push(row);
+    groups.set(row.skew, list);
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([skew, list], index) => ({
+      id: `eplb-drop-${skew}`,
+      label: `偏斜 ${skew}`,
+      color: eplbColors[index % eplbColors.length],
+      kind: "line",
+      points: [...list]
+        .sort((a, b) => a.capacityFactor - b.capacityFactor)
+        .map((row) => ({
+          x: row.capacityFactor,
+          y: row.dropRatio * 100,
+          label: `偏斜 ${row.skew} · 容量因子 ${row.capacityFactor}\n丢弃率 ${(row.dropRatio * 100).toFixed(1)}% · 不均衡 ${row.imbalance.toFixed(2)}`,
+        })),
+    }));
+});
+
+const eplbLoadView = computed(() => {
+  const spec = model.value;
+  if (!spec || spec.ffn !== "moe") return null;
+  const tokens = scenario.snapshot.workload.prompt * scenario.snapshot.workload.batchPerReplica;
+  const loads = expertLoadsFor(tokens, spec.experts, spec.topK, skew.value);
+  const assignments = tokens * spec.topK;
+  const capacity = Math.ceil((capacityFactor.value * assignments) / Math.max(1, spec.experts));
+  const mean = loads.reduce((sum, value) => sum + value, 0) / Math.max(1, loads.length);
+  const maxLoad = Math.max(...loads, 1);
+  const scale = Math.max(maxLoad, capacity, 1);
+  return {
+    expertCount: spec.experts,
+    topK: spec.topK,
+    tokens,
+    assignments,
+    capacity,
+    mean,
+    maxLoad,
+    overloaded: loads.filter((load) => load > capacity).length,
+    capacityPercent: (capacity / scale) * 100,
+    bars: loads.map((load, index) => ({
+      index,
+      load,
+      height: (load / scale) * 100,
+      overload: load > capacity,
+    })),
+  };
+});
 
 function fmtNumber(value: number, digits = 1): string {
   return Number.isFinite(value) ? value.toFixed(digits) : "—";
@@ -286,6 +380,10 @@ function runTab(): void {
         <select v-model="deviceId" aria-label="设备" @change="deviceTouched = true">
           <option v-for="device in scenario.devices" :key="device.id" :value="device.id">{{ device.name }}</option>
         </select>
+        <select v-model="effPhase" aria-label="效率阶段">
+          <option value="P">效率 Prefill</option>
+          <option value="D">效率 Decode</option>
+        </select>
         <button class="primary" :disabled="run.status === 'running' || run.status === 'partial'" @click="runTab">运行当前页签</button>
         <button :disabled="run.status !== 'running' && run.status !== 'partial'" @click="run.cancel()">取消</button>
       </div>
@@ -332,6 +430,23 @@ function runTab(): void {
           />
           <div v-else class="chart-empty">运行当前页签后显示</div>
         </ChartFrame>
+        <ChartFrame
+          v-if="tab !== 'hardware'"
+          :title="`${effPhase === 'P' ? 'Prefill' : 'Decode'} MFU / MBU 随扫描变化`"
+          :subtitle="`${xSubtitle} · 账内效率`"
+          filename="sensitivity-efficiency"
+        >
+          <SvgPlot
+            v-if="efficiencySeries.some((series) => series.points.length)"
+            :series="efficiencySeries"
+            :x-label="xLabel"
+            y-label="MFU / MBU"
+            :x-log="tab === 'sequence'"
+            :x-format="tab === 'precision' ? precisionFormat : undefined"
+            :y-format="efficiencyFormat"
+          />
+          <div v-else class="chart-empty">运行当前页签后显示</div>
+        </ChartFrame>
       </div>
 
       <CostTable
@@ -344,6 +459,33 @@ function runTab(): void {
     </template>
 
     <template v-else>
+      <div class="card" style="margin-bottom: 16px">
+        <div class="card-head">
+          <h2>EPLB 是什么</h2>
+          <span class="tag muted">静态负载估算</span>
+        </div>
+        <div class="stack">
+          <div>
+            <b>EPLB = Expert Parallel Load Balancer（专家并行负载均衡器）。</b>
+            MoE 每个 token 只路由到 top-K 个专家；路由不均时，热专家排队或丢 token，冷专家闲置。
+            EPLB 通过复制热专家、重排专家到不同 rank、调整专家容量，让各 rank 的负载更均衡。
+          </div>
+          <div class="sub">
+            这张表不是 EPLB 调度算法本身，而是容量/偏斜敏感性：
+            固定 tokens、专家数、top-K，扫描“容量因子 × 合成偏斜”，估算容量、丢弃率、不均衡和额外副本显存。
+          </div>
+          <div class="grid">
+            <div><b>容量因子</b><div class="sub">每个专家可接收 token 上限相对平均负载的倍数。越大越少丢，但显存/通信开销更高。</div></div>
+            <div><b>偏斜</b><div class="sub">合成负载不均程度；0 表示完全均匀，越高热专家越热。</div></div>
+            <div><b>丢弃率</b><div class="sub">超出专家容量的 token 比例；是容量溢出，不是模型精度损失。</div></div>
+            <div><b>额外副本</b><div class="sub">为热专家增加副本所需的专家权重显存。</div></div>
+          </div>
+          <div class="notice">
+            读表顺序：先看偏斜和容量因子，再看丢弃率与不均衡，最后看额外副本显存。
+            当前结果不进入引擎搜索，也不推断精度变化。
+          </div>
+        </div>
+      </div>
       <div class="card" style="margin-bottom: 16px">
         <div class="form-grid">
           <label class="field">
@@ -362,6 +504,55 @@ function runTab(): void {
           </div>
         </div>
       </div>
+      <div class="grid charts" style="margin-bottom: 16px">
+        <ChartFrame
+          title="丢弃率 vs 容量因子"
+          subtitle="每条线一个偏斜；x=容量因子，y=丢弃率"
+          filename="eplb-drop"
+        >
+          <SvgPlot
+            v-if="eplbDropSeries.some((series) => series.points.length)"
+            :series="eplbDropSeries"
+            x-label="容量因子"
+            y-label="丢弃率 (%)"
+          />
+          <div v-else class="chart-empty">当前模型不是 MoE</div>
+        </ChartFrame>
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>专家负载分布</h2>
+              <div class="sub">当前偏斜 {{ skew }}、容量因子 {{ capacityFactor }}；每根柱=一个专家</div>
+            </div>
+            <span v-if="eplbLoadView" class="tag warn">超容 {{ eplbLoadView.overloaded }}</span>
+          </div>
+          <template v-if="eplbLoadView">
+            <div class="legend" style="margin-bottom: 8px">
+              <span class="tag">专家 {{ eplbLoadView.expertCount }}</span>
+              <span class="tag">tokens {{ eplbLoadView.tokens }}</span>
+              <span class="tag">容量/专家 {{ fmtNumber(eplbLoadView.capacity) }}</span>
+              <span class="sub">均值 {{ fmtNumber(eplbLoadView.mean) }} · 最高 {{ fmtNumber(eplbLoadView.maxLoad) }}</span>
+            </div>
+            <div class="eplb-load-chart">
+              <div class="eplb-capacity" :style="{ bottom: `${eplbLoadView.capacityPercent}%` }">
+                <span>容量线 {{ fmtNumber(eplbLoadView.capacity) }}</span>
+              </div>
+              <div
+                v-for="bar in eplbLoadView.bars"
+                :key="bar.index"
+                class="eplb-bar"
+                :class="{ over: bar.overload }"
+                :style="{ height: `${bar.height}%` }"
+                :title="`E${bar.index} · load ${fmtNumber(bar.load)}${bar.overload ? ' · 超容量' : ''}`"
+              ></div>
+            </div>
+            <div class="sub" style="margin-top: 8px">
+              蓝色=容量内，红色=超容量；虚线为容量线。专家越多，可横向滚动查看。
+            </div>
+          </template>
+          <div v-else class="empty">仅 MoE 模型显示专家级负载分布。</div>
+        </div>
+      </div>
       <CostTable
         title="EPLB 负载与丢弃"
         :columns="eplbColumns"
@@ -374,3 +565,43 @@ function runTab(): void {
     </template>
   </div>
 </template>
+
+<style scoped>
+.eplb-load-chart {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  height: 180px;
+  overflow-x: auto;
+  padding: 0 4px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(to top, color-mix(in srgb, var(--panel) 88%, var(--line)) 0 1px, transparent 1px);
+}
+.eplb-bar {
+  flex: 0 0 3px;
+  min-width: 3px;
+  border-radius: 1px 1px 0 0;
+  background: #365ee9;
+}
+.eplb-bar.over {
+  background: #d9534f;
+}
+.eplb-capacity {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px dashed #f0a044;
+  pointer-events: none;
+  z-index: 1;
+}
+.eplb-capacity span {
+  position: absolute;
+  right: 4px;
+  top: -16px;
+  padding: 0 3px;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--panel);
+}
+</style>

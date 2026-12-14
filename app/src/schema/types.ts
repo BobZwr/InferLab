@@ -327,6 +327,10 @@ export interface Candidate {
   stageTimesS: number[];
   prefillBatchS: number | null;
   decodeBatchS: number | null;
+  prefillMfu: number | null;
+  prefillMbu: number | null;
+  decodeMfu: number | null;
+  decodeMbu: number | null;
   utilization: number | null;
   queueStable: boolean;
   bottleneck: Bound | null;

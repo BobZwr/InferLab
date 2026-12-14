@@ -279,6 +279,17 @@ const kpis = computed(() => {
       tag: candidate.status === "OOM" ? "OOM" : "可容纳",
       tone: candidate.status === "OOM" ? "bad" : "ok",
     },
+    {
+      label: "MFU / MBU (P)",
+      value:
+        candidate.prefillMfu === null && candidate.prefillMbu === null
+          ? "—"
+          : `${fmtPct(candidate.prefillMfu)} / ${fmtPct(candidate.prefillMbu)}`,
+      unit: "",
+      foot: `D MFU ${fmtPct(candidate.decodeMfu)} · MBU ${fmtPct(candidate.decodeMbu)}`,
+      tag: "账内",
+      tone: "ok",
+    },
   ];
 });
 
@@ -320,6 +331,7 @@ const candidateRows = computed(() => {
     tpot: candidate.tpotS,
     prompt: candidate.promptTps === null ? null : candidate.promptTps / Math.max(1, candidate.cards),
     output: candidate.outputTps === null ? null : candidate.outputTps / Math.max(1, candidate.cards),
+    efficiency: `P ${fmtPct(candidate.prefillMfu)} / ${fmtPct(candidate.prefillMbu)}`,
     peak: candidate.peakBytes,
     status: candidate.status,
     reasons: candidate.reasons.map((item) => item.code).join(", "),
@@ -335,6 +347,7 @@ const candidateColumns: Column[] = [
   { key: "tpot", label: "TPOT", align: "right", format: (row) => fmtMs(row.tpot as number | null, 2) },
   { key: "prompt", label: "输入/卡", align: "right", format: (row) => fmtTps(row.prompt as number | null) },
   { key: "output", label: "输出/卡", align: "right", format: (row) => fmtTps(row.output as number | null) },
+  { key: "efficiency", label: "MFU/MBU(P)" },
   { key: "peak", label: "峰值显存", align: "right", format: (row) => fmtBytes(row.peak as number | null) },
   { key: "status", label: "状态", format: (row) => statusLabel(String(row.status)) },
   { key: "reasons", label: "拒绝/告警" },
