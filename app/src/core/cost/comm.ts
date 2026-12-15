@@ -129,6 +129,10 @@ export function commCost(ctx: CostContext, params: CommParams): OpCost {
       intraBw,
       intraStartupS: intraStartup,
       interBw: ctx.topology.interBw ? ctx.topology.interBw * rates.network : 0,
+      capacityBw:
+        path === "hierarchical" && ctx.topology.interBw
+          ? Math.min(intraBw, ctx.topology.interBw * rates.network)
+          : intraBw,
       interBytes,
       members: members.join(","),
     },

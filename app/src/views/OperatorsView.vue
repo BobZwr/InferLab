@@ -376,7 +376,7 @@ time    {{ fmtUs(selectedOp.durationS) }}</pre>
       <div class="grid" style="grid-template-columns: 1fr; margin-top: 16px">
         <ChartFrame
           title="逐层 MFU / MBU"
-          :subtitle="`${ui.phase === 'P' ? 'Prefill' : 'Decode'} · 按层汇总算子账效率；空心点不代表缺少数据`"
+          :subtitle="`${ui.phase === 'P' ? 'Prefill' : 'Decode'} · 按层汇总算子账效率；切换页面顶部 Prefill/Decode 查看另一阶段`"
           filename="layer-efficiency"
           :height="320"
         >

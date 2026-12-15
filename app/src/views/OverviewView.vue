@@ -10,7 +10,7 @@ import CostTable, { type Column } from "../components/CostTable.vue";
 import ScanFactorsDialog from "../components/ScanFactorsDialog.vue";
 import type { ScanGrid } from "../core/engine";
 import { getModel, getTopology } from "../catalog";
-import { deviceColor, fmtBytes, fmtMs, fmtPct, fmtTps, statusClass, statusLabel } from "../ui/format";
+import { deviceColor, fmtBytes, fmtMs, fmtNumber, fmtPct, fmtTps, statusClass, statusLabel } from "../ui/format";
 import { shortDeviceName } from "../ui/deviceNames";
 
 const scenario = useScenarioStore();
@@ -280,13 +280,13 @@ const kpis = computed(() => {
       tone: candidate.status === "OOM" ? "bad" : "ok",
     },
     {
-      label: "MFU / MBU (P)",
+      label: "MFU / MBU · P",
       value:
         candidate.prefillMfu === null && candidate.prefillMbu === null
           ? "—"
           : `${fmtPct(candidate.prefillMfu)} / ${fmtPct(candidate.prefillMbu)}`,
       unit: "",
-      foot: `D MFU ${fmtPct(candidate.decodeMfu)} · MBU ${fmtPct(candidate.decodeMbu)}`,
+      foot: `D ${fmtPct(candidate.decodeMfu)} / ${fmtPct(candidate.decodeMbu)}`,
       tag: "账内",
       tone: "ok",
     },
@@ -331,7 +331,8 @@ const candidateRows = computed(() => {
     tpot: candidate.tpotS,
     prompt: candidate.promptTps === null ? null : candidate.promptTps / Math.max(1, candidate.cards),
     output: candidate.outputTps === null ? null : candidate.outputTps / Math.max(1, candidate.cards),
-    efficiency: `P ${fmtPct(candidate.prefillMfu)} / ${fmtPct(candidate.prefillMbu)}`,
+    efficiency: `P ${fmtPct(candidate.prefillMfu)} / ${fmtPct(candidate.prefillMbu)} / ${fmtPct(candidate.prefillMcu)} / ${fmtPct(candidate.prefillCbu)}`,
+    efficiencyD: `D ${fmtPct(candidate.decodeMfu)} / ${fmtPct(candidate.decodeMbu)} / ${fmtPct(candidate.decodeMcu)} / ${fmtPct(candidate.decodeCbu)}`,
     peak: candidate.peakBytes,
     status: candidate.status,
     reasons: candidate.reasons.map((item) => item.code).join(", "),
@@ -347,7 +348,8 @@ const candidateColumns: Column[] = [
   { key: "tpot", label: "TPOT", align: "right", format: (row) => fmtMs(row.tpot as number | null, 2) },
   { key: "prompt", label: "输入/卡", align: "right", format: (row) => fmtTps(row.prompt as number | null) },
   { key: "output", label: "输出/卡", align: "right", format: (row) => fmtTps(row.output as number | null) },
-  { key: "efficiency", label: "MFU/MBU(P)" },
+  { key: "efficiency", label: "MFU/MBU/MCU/CBU(P)" },
+  { key: "efficiencyD", label: "MFU/MBU/MCU/CBU(D)" },
   { key: "peak", label: "峰值显存", align: "right", format: (row) => fmtBytes(row.peak as number | null) },
   { key: "status", label: "状态", format: (row) => statusLabel(String(row.status)) },
   { key: "reasons", label: "拒绝/告警" },
@@ -587,6 +589,10 @@ function runScan(): void {
             <dt>并行</dt><dd>TP{{ selected.plan.parallel.tp }} / PP{{ selected.plan.parallel.pp }} / DP{{ selected.plan.parallel.dp }} / PCP{{ selected.plan.parallel.pcp }} / DCP{{ selected.plan.parallel.dcp }} / EP{{ selected.plan.parallel.ep }}</dd>
             <dt>Batch</dt><dd>{{ selected.plan.batchPerReplica }}</dd>
             <dt>实占卡</dt><dd>{{ selected.cards }}</dd>
+            <dt>利用率 P</dt><dd>MFU {{ fmtPct(selected.prefillMfu) }} · MBU {{ fmtPct(selected.prefillMbu) }} · MCU {{ fmtPct(selected.prefillMcu) }} · CBU {{ fmtPct(selected.prefillCbu) }}</dd>
+            <dt>利用率 D</dt><dd>MFU {{ fmtPct(selected.decodeMfu) }} · MBU {{ fmtPct(selected.decodeMbu) }} · MCU {{ fmtPct(selected.decodeMcu) }} · CBU {{ fmtPct(selected.decodeCbu) }}</dd>
+            <dt>Decode 比值</dt><dd>强度 {{ fmtNumber(selected.decodeComputeIntensity, 2) }} FLOP/B · FLOPS/容量 {{ fmtNumber(selected.decodeFlopsPerCapacity, 2) }} · BW/容量 {{ fmtNumber(selected.decodeBandwidthPerCapacity, 3) }} · FLOPS/通信 {{ fmtNumber(selected.decodeFlopsPerComm, 2) }}</dd>
+            <dt>FP8 等效</dt><dd>{{ selected.decodeFp8EquivalentFlops === null ? "—" : `${fmtNumber(selected.decodeFp8EquivalentFlops / 1e9, 2)} GFLOP/step` }}</dd>
             <dt>场景哈希</dt><dd class="mono">{{ selected.sceneHash.slice(0, 16) }}</dd>
             <dt>候选 ID</dt><dd class="mono">{{ selected.id }}</dd>
           </dl>

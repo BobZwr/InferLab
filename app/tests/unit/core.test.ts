@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import smoke from "../fixtures/smoke.json";
 import { canonicalJson, sha256Hex } from "../../src/schema/hash";
 import { parseScene } from "../../src/schema/scene";
-import { estimateCandidate } from "../../src/core/engine";
+import { estimateCandidate, solveMaxBatchForTpot } from "../../src/core/engine";
 import { estimateMemory } from "../../src/core/schedule/memory";
 import { buildPlacement } from "../../src/core/placement/ranks";
 import { resolvePrecision, storageBytes } from "../../src/core/ir/shapes";
@@ -163,5 +163,27 @@ describe("smoke scene", () => {
     expect(candidate.prefillMfu!).toBeGreaterThan(0);
     expect(candidate.decodeMbu).not.toBeNull();
     expect(candidate.decodeMbu!).toBeGreaterThan(0);
+    expect(candidate.prefillMcu).not.toBeNull();
+    expect(candidate.decodeMcu).not.toBeNull();
+    expect(candidate.decodeCbu).not.toBeNull();
+    expect(candidate.decodeComputeIntensity).not.toBeNull();
+    expect(candidate.decodeFlopsPerCapacity).not.toBeNull();
+    expect(candidate.decodeBandwidthPerCapacity).not.toBeNull();
+    expect(candidate.decodeFlopsPerComm).not.toBeNull();
+    expect(candidate.decodeFp8EquivalentFlops).not.toBeNull();
+    expect(candidate.decodeFp8EquivalentFlops!).toBeGreaterThan(0);
+  });
+
+  it("solves the maximum batch under a TPOT target", () => {
+    const result = solveMaxBatchForTpot({
+      scene,
+      deviceId: "toy-chip-v1",
+      targetTpotMs: 1000,
+      maxBatch: 16,
+    });
+    expect(result).not.toBeNull();
+    expect(result!.batch).toBeGreaterThanOrEqual(1);
+    expect(result!.candidate.tpotS! * 1000).toBeLessThanOrEqual(1000);
+    expect(result!.evaluated).toBeGreaterThan(0);
   });
 });

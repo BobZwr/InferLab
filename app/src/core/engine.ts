@@ -24,7 +24,7 @@ import { resolvePrecision, averageBytesPerElement } from "./ir/shapes";
 import { buildStageOps, type StageOpsResult } from "./ir/ops";
 import { estimateMemory } from "./schedule/memory";
 import { pipelineLatency, pipelineTime } from "./schedule/timeline";
-import { phaseUtilization } from "./metrics";
+import { phaseUtilization, workloadRatios, fp8EquivalentFlops } from "./metrics";
 
 export interface EstimateOptions {
   scene: Scene;
@@ -140,8 +140,17 @@ function failedCandidate(
     decodeBatchS: null,
     prefillMfu: null,
     prefillMbu: null,
+    prefillMcu: null,
+    prefillCbu: null,
     decodeMfu: null,
     decodeMbu: null,
+    decodeMcu: null,
+    decodeCbu: null,
+    decodeComputeIntensity: null,
+    decodeFlopsPerCapacity: null,
+    decodeBandwidthPerCapacity: null,
+    decodeFlopsPerComm: null,
+    decodeFp8EquivalentFlops: null,
     utilization: null,
     queueStable: false,
     bottleneck: null,
@@ -464,6 +473,9 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
     ];
     const prefillUtil = phaseUtilization(allOps, device, "P");
     const decodeUtil = phaseUtilization(allOps, device, "D");
+    const decodeOps = dResults.flatMap((result) => result.ops);
+    const decodeRatios = workloadRatios(allOps, "D", peakBreakdown.totalBytes);
+    const decodeFp8Eq = fp8EquivalentFlops(decodeOps);
     const bottleneck = dominantBound(boundTotals(allOps));
     const reasons: Reason[] = [];
     let status: Status = "OK";
@@ -555,8 +567,17 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
       decodeBatchS: decodePipelineS,
       prefillMfu: prefillUtil.mfu,
       prefillMbu: prefillUtil.mbu,
+      prefillMcu: device.memoryBytes > 0 ? memoryP.totalBytes / device.memoryBytes : null,
+      prefillCbu: prefillUtil.cbu,
       decodeMfu: decodeUtil.mfu,
       decodeMbu: decodeUtil.mbu,
+      decodeMcu: device.memoryBytes > 0 ? memoryD.totalBytes / device.memoryBytes : null,
+      decodeCbu: decodeUtil.cbu,
+      decodeComputeIntensity: decodeRatios.computeIntensity,
+      decodeFlopsPerCapacity: decodeRatios.flopsPerCapacity,
+      decodeBandwidthPerCapacity: decodeRatios.bandwidthPerCapacity,
+      decodeFlopsPerComm: decodeRatios.flopsPerComm,
+      decodeFp8EquivalentFlops: decodeFp8Eq,
       utilization: queueStable ? rho : null,
       queueStable,
       bottleneck,
@@ -568,6 +589,63 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
   } catch (error) {
     return failedCandidate(plan, sceneHash, error);
   }
+}
+
+export interface TpotBatchOptions {
+  scene: Scene;
+  deviceId: string;
+  targetTpotMs: number;
+  parallel?: Parallel;
+  maxBatch?: number;
+  batches?: number[];
+}
+
+export interface TpotBatchResult {
+  batch: number;
+  candidate: Candidate;
+  evaluated: number;
+}
+
+/**
+ * Deterministic TPOT-constrained batch search: evaluate a power-of-two ladder
+ * and return the largest batch whose TPOT is within the target.
+ */
+export function solveMaxBatchForTpot(options: TpotBatchOptions): TpotBatchResult | null {
+  const targetS = options.targetTpotMs / 1000;
+  if (!Number.isFinite(targetS) || targetS <= 0) return null;
+  const maxBatch = Math.max(1, Math.floor(options.maxBatch ?? 256));
+  const batches =
+    options.batches ??
+    (() => {
+      const list: number[] = [];
+      for (let batch = 1; batch <= maxBatch; batch *= 2) list.push(batch);
+      if (!list.includes(maxBatch)) list.push(maxBatch);
+      return list;
+    })();
+  let best: TpotBatchResult | null = null;
+  let evaluated = 0;
+  for (const batch of [...new Set(batches)].sort((a, b) => a - b)) {
+    if (batch <= 0) continue;
+    const candidate = estimateCandidate({
+      scene: options.scene,
+      deviceId: options.deviceId,
+      parallel: options.parallel,
+      batchPerReplica: batch,
+    });
+    evaluated++;
+    if (
+      candidate.status === "INVALID" ||
+      candidate.status === "OOM" ||
+      candidate.status === "UNSUPPORTED" ||
+      candidate.status === "UNKNOWN" ||
+      candidate.tpotS === null ||
+      candidate.tpotS > targetS
+    ) {
+      continue;
+    }
+    if (!best || batch > best.batch) best = { batch, candidate, evaluated };
+  }
+  return best ? { ...best, evaluated } : null;
 }
 
 function divisors(value: number): number[] {

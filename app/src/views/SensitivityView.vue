@@ -10,6 +10,7 @@ import SvgPlot, { type PlotSeries } from "../components/SvgPlot.vue";
 import CostTable, { type Column } from "../components/CostTable.vue";
 import { fmtBytes, fmtPct, fmtTps } from "../ui/format";
 import { averageBytesPerElement } from "../core/ir/shapes";
+import { solveMaxBatchForTpot, type TpotBatchResult } from "../core/engine";
 import type { SensitivityRow } from "../search/sensitivity";
 
 const scenario = useScenarioStore();
@@ -22,6 +23,8 @@ const capacityFactor = ref(1.25);
 const skew = ref(0.6);
 const effPhase = ref<"P" | "D">("P");
 const deviceTouched = ref(false);
+const tpotTargetMs = ref(50);
+const batchSolution = ref<TpotBatchResult | null>(null);
 
 watch(
   () => run.selectedCandidate?.deviceId,
@@ -185,9 +188,27 @@ const efficiencySeries = computed<PlotSeries[]>(() => {
         (effPhase.value === "P" ? row.candidate.prefillMbu : row.candidate.decodeMbu) ?? 0,
       label: `${row.label}\nMBU ${fmtPct(effPhase.value === "P" ? row.candidate.prefillMbu : row.candidate.decodeMbu)}`,
     }));
+  const mcu = points
+    .filter((row) => (effPhase.value === "P" ? row.candidate.prefillMcu : row.candidate.decodeMcu) !== null)
+    .map((row) => ({
+      x: row.x,
+      y:
+        (effPhase.value === "P" ? row.candidate.prefillMcu : row.candidate.decodeMcu) ?? 0,
+      label: `${row.label}\nMCU ${fmtPct(effPhase.value === "P" ? row.candidate.prefillMcu : row.candidate.decodeMcu)}`,
+    }));
+  const cbu = points
+    .filter((row) => (effPhase.value === "P" ? row.candidate.prefillCbu : row.candidate.decodeCbu) !== null)
+    .map((row) => ({
+      x: row.x,
+      y:
+        (effPhase.value === "P" ? row.candidate.prefillCbu : row.candidate.decodeCbu) ?? 0,
+      label: `${row.label}\nCBU ${fmtPct(effPhase.value === "P" ? row.candidate.prefillCbu : row.candidate.decodeCbu)}`,
+    }));
   return [
     { id: "mfu", label: "MFU", color: "#365ee9", kind: "line", points: mfu },
     { id: "mbu", label: "MBU", color: "#06a390", kind: "line", points: mbu },
+    { id: "mcu", label: "MCU", color: "#965ed9", kind: "line", points: mcu },
+    { id: "cbu", label: "CBU", color: "#f0a044", kind: "line", points: cbu },
   ];
 });
 
@@ -205,6 +226,8 @@ const sensitivityTableRows = computed(() =>
     output: row.candidate.outputTps === null ? null : row.candidate.outputTps / Math.max(1, row.candidate.cards),
     mfu: effPhase.value === "P" ? row.candidate.prefillMfu : row.candidate.decodeMfu,
     mbu: effPhase.value === "P" ? row.candidate.prefillMbu : row.candidate.decodeMbu,
+    mcu: effPhase.value === "P" ? row.candidate.prefillMcu : row.candidate.decodeMcu,
+    cbu: effPhase.value === "P" ? row.candidate.prefillCbu : row.candidate.decodeCbu,
     bottleneck: row.candidate.bottleneck,
     peak: row.candidate.peakBytes,
     cards: row.candidate.cards,
@@ -219,6 +242,8 @@ const sensitivityColumns: Column[] = [
   { key: "output", label: "输出/卡", align: "right", format: (row) => fmtTps(row.output as number | null) },
   { key: "mfu", label: "MFU", align: "right", format: (row) => fmtPct(row.mfu as number | null) },
   { key: "mbu", label: "MBU", align: "right", format: (row) => fmtPct(row.mbu as number | null) },
+  { key: "mcu", label: "MCU", align: "right", format: (row) => fmtPct(row.mcu as number | null) },
+  { key: "cbu", label: "CBU", align: "right", format: (row) => fmtPct(row.cbu as number | null) },
   { key: "bottleneck", label: "瓶颈" },
   { key: "peak", label: "显存", align: "right", format: (row) => fmtBytes(row.peak as number | null) },
   { key: "cards", label: "卡", align: "right" },
@@ -347,6 +372,18 @@ function runBatch(): void {
   run.startSensitivity(scenario.snapshot, { kind: "batch", deviceId: deviceId.value });
 }
 
+function solveBatchTarget(): void {
+  batchSolution.value = solveMaxBatchForTpot({
+    scene: scenario.snapshot,
+    deviceId: deviceId.value,
+    targetTpotMs: tpotTargetMs.value,
+    maxBatch: 256,
+  });
+  if (!batchSolution.value) {
+    ui.toast("给定 TPOT 下没有可行 batch");
+  }
+}
+
 function runPrecision(): void {
   run.startSensitivity(scenario.snapshot, { kind: "precision", deviceId: deviceId.value });
 }
@@ -401,6 +438,32 @@ function runTab(): void {
     <div v-if="tab === 'ep'" class="notice" style="margin-bottom: 16px">
       EP 必须整除 TP×DP = {{ scenario.snapshot.parallel.tp * scenario.snapshot.parallel.dp }}；非法项保留在拒绝表中，不会进入前沿。
     </div>
+    <div v-if="tab === 'batch'" class="card" style="margin-bottom: 16px">
+      <div class="card-head">
+        <div>
+          <h2>TPOT 约束反解 batch</h2>
+          <div class="sub">固定当前场景并行策略，按 1→256 的 2 次幂阶梯找满足 TPOT 目标的最大 batch</div>
+        </div>
+        <button class="primary small" @click="solveBatchTarget">求解</button>
+      </div>
+      <div class="form-grid">
+        <label class="field">
+          TPOT 目标（ms）
+          <input v-model.number="tpotTargetMs" type="number" min="0.1" step="1" />
+        </label>
+      </div>
+      <div v-if="batchSolution" class="notice" style="margin-top: 10px">
+        <b>最大可行 batch：{{ batchSolution.batch }}</b> ·
+        TPOT {{ (batchSolution.candidate.tpotS! * 1000).toFixed(2) }} ms ·
+        卡数 {{ batchSolution.candidate.cards }} ·
+        状态 {{ batchSolution.candidate.status }} ·
+        MFU {{ batchSolution.candidate.decodeMfu === null ? "—" : fmtPct(batchSolution.candidate.decodeMfu) }} ·
+        MBU {{ batchSolution.candidate.decodeMbu === null ? "—" : fmtPct(batchSolution.candidate.decodeMbu) }} ·
+        MCU {{ batchSolution.candidate.decodeMcu === null ? "—" : fmtPct(batchSolution.candidate.decodeMcu) }}
+        <span class="sub">（评估 {{ batchSolution.evaluated }} 个 batch 点）</span>
+      </div>
+      <div v-else class="sub" style="margin-top: 10px">输入 TPOT 目标后点“求解”；结果只改变 batch，不改变场景并行。</div>
+    </div>
     <div v-if="run.status === 'running' || run.status === 'partial'" class="notice" style="margin-bottom: 16px">
       扫描中：已收到 {{ rows.length }} 个点；取消后保留已完成点。
     </div>
@@ -432,7 +495,7 @@ function runTab(): void {
         </ChartFrame>
         <ChartFrame
           v-if="tab !== 'hardware'"
-          :title="`${effPhase === 'P' ? 'Prefill' : 'Decode'} MFU / MBU 随扫描变化`"
+          :title="`${effPhase === 'P' ? 'Prefill' : 'Decode'} MFU / MBU / MCU / CBU 随扫描变化`"
           :subtitle="`${xSubtitle} · 账内效率`"
           filename="sensitivity-efficiency"
         >
@@ -440,7 +503,7 @@ function runTab(): void {
             v-if="efficiencySeries.some((series) => series.points.length)"
             :series="efficiencySeries"
             :x-label="xLabel"
-            y-label="MFU / MBU"
+            y-label="MFU / MBU / MCU / CBU"
             :x-log="tab === 'sequence'"
             :x-format="tab === 'precision' ? precisionFormat : undefined"
             :y-format="efficiencyFormat"

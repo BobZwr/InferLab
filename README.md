@@ -10,7 +10,7 @@ InferLab 是一个可复算、离线运行的大模型推理部署估算器。�
 
 | 可估算模型 | 硬件 | 测试 | 离线产物 |
 |---:|---:|---:|---:|
-| 5 + 2 待补 config | 11 台（8 datasheet / 3 estimated） | 81 tests · 10 E2E | 单文件约 1.6 MB |
+| 5 + 2 待补 config | 11 台（8 datasheet / 3 estimated） | 82 tests · 10 E2E | 单文件约 1.6 MB |
 
 > 想先理解这个单文件 HTML 的结构、页面、交互和调试方式？见 [docs/HTML_APP_GUIDE.md](docs/HTML_APP_GUIDE.md)。
 
@@ -60,12 +60,12 @@ InferLab 是一个可复算、离线运行的大模型推理部署估算器。�
 
 | 页面 | 主要能力 |
 |---|---|
-| 总览与帕累托 | 阶段 KPI、MFU/MBU、瓶颈构成、卡级拓扑、Prefill/Decode 双前沿、候选表、拒绝原因、状态/排序过滤 |
+| 总览与帕累托 | 阶段 KPI、MFU/MBU/MCU/CBU、Workload 四比值、瓶颈构成、卡级拓扑、Prefill/Decode 双前沿、候选表、拒绝原因、状态/排序过滤 |
 | 模型结构 | 真实层号与 PP stage、Input/Block/Output、Norm/QKV/Attention/MoE 节点、融合机会、点击跳算子账 |
 | 算子分析 | P/D 切换、shape、循环、执行单元、FLOPs、HBM/L2、强度、MFU/MBU、算力/带宽利用率、代入式、Batch-ITL 曲线 |
 | 并行策略 | TP/PP/DP/PCP/DCP/EP 着色、域边框、通信组、Q 头/专家放置、PP stage 与显存 |
 | PD 分离 | 预算、P/D 设备、预算步长、首 token、到达率、KV 链路、容量曲线、配比明细、最多 5 组方案 |
-| 敏感性 | 硬件 compute/vector/HBM/L2/容量/通信倍率、序列长度、EP、Batch、精度、EPLB；扫描点带 MFU/MBU 与瓶颈 |
+| 敏感性 | 硬件 compute/vector/HBM/L2/容量/通信倍率、序列长度、EP、Batch、精度、EPLB；扫描点带 MFU/MBU/MCU/CBU 与瓶颈；Batch 页签支持按 TPOT 反解最大 batch |
 | 端到端 SLO | 复用已选配置扫描长度，TTFT/ITL/E2E 曲线、SLO 门限、逐长度表 |
 | 实测对比 | JSON/CSV 实测导入、同形状误差/达成率、67×7 精度矩阵、独立设备选择 |
 | 真实数据集 | JSON/JSONL/CSV/AgentX 导入、坏行隔离、合成流量种子、事件回放、分位数、尾请求 |
@@ -77,24 +77,46 @@ InferLab 是一个可复算、离线运行的大模型推理部署估算器。�
 - **表格**：排序、筛选、增量加载与当前筛选结果 XLSX 导出。
 - **场景抽屉**：模型/精度、并行/负载、运行时/SLO、PD 四个页签，提交前显示字段差异与精度回退。
 
-### MFU / MBU
+### MFU / MBU / MCU / CBU
 
-算子和阶段都输出两种效率指标：
+算子和阶段都输出四种利用率：
 
 - **MFU** = `Σ(FLOPs_i / 该算子计算峰值_i) / Σ(算子账时长_i)`
 - **MBU** = `Σ HBM 字节_i / (Σ 算子账时长_i × HBM 带宽)`
+- **MCU** = `阶段峰值显存 / 设备显存容量`
+- **CBU** = `Σ(通信字节_i / 瓶颈链路带宽_i) / Σ(算子账时长_i)`
 
-算子页按每个算子的实际计算精度选峰值：GEMM/Attention 用 FP8/FP4/INT8/BF16 的对应峰值，Vector 用 `vectorFlops`，不会把 INT8/FP8 算子拿 BF16 峰值比较。总览的 `MFU / MBU` 卡片汇总当前候选的 Prefill 与 Decode 两阶段，候选表也有 `MFU/MBU(P)` 列。
+算子页按每个算子的实际计算精度选峰值：GEMM/Attention 用 FP8/FP4/INT8/BF16 的对应峰值，Vector 用 `vectorFlops`，不会把 INT8/FP8 算子拿 BF16 峰值比较。总览候选表同时显示 `MFU/MBU/MCU/CBU(P)` 和 `(D)`；当前候选卡片还显示 Decode 的 Workload 四比值与 FP8 等效 FLOPs。
 
-这两个值是**账内效率**：分母是算子账时长，包含 launch 和当前算子的 HBM/L2 stall，但**不包含**排队、请求间隙和跨算子调度空洞。因此适合回答“这个候选是计算受限还是带宽受限、哪个算子拖低了效率”，不等同于集群端到端的 MFU/MBU，也不是实测值。
+这些值是**账内效率**：分母是算子账时长，包含 launch 和当前算子的 HBM/L2 stall，但**不包含**排队、请求间隙和跨算子调度空洞。因此适合回答“这个候选是计算受限、带宽受限、显存容量受限还是通信受限”，不等同于集群端到端的实测值。
 
 判断方法：
 
 - MFU 低、MBU 高 → 典型 memory-bound，优先看 HBM 流量、KV 读取和 batch。
 - MFU 高、MBU 低 → compute-bound，优先看 tile/wave/精度路径。
-- MFU、MBU 都低 → 固定开销、通信或小 shape 主导，优先看 launch、TP/EP 通信和 batch。
+- MCU 接近 100% → 容量受限，优先看权重/KV/workspace。
+- CBU 高 → 通信受限，优先看 TP/EP/PP 通信和拓扑。
+- 四项都低 → 固定开销、小 shape 或调度空洞主导。
 
-算子页还提供**逐层 MFU/MBU 曲线**和**按算子类型聚合表**；敏感性页可切换 Prefill/Decode 效率阶段，序列/EP/Batch/精度扫描会多一条 MFU/MBU 曲线，扫描点表也带 MFU、MBU 和瓶颈类型。
+### Workload 四比值与等效 FLOPs
+
+总览的“当前候选”卡片提供 Decode 阶段四个系统比值：
+
+- **计算强度** = FLOPs / HBM 字节（FLOP/B）
+- **FLOPS/容量** = FLOPs / 峰值显存（FLOP/B）
+- **BW/容量** = HBM 字节 / 峰值显存
+- **FLOPS/通信** = FLOPs / 通信字节（FLOP/B）
+
+同时给出 **FP8 等效 FLOPs**：按 `FP4:FP8:BF16:FP32 = 4:2:1:0.5` 的 Tensor Core 吞吐比，把混合精度算子折算到 FP8 口径。该值用于跨精度比较，不改变算子原始 FLOPs 或时延。
+
+### TPOT 约束反解 batch
+
+敏感性页的 Batch 页签提供“TPOT 约束反解 batch”：
+
+- 固定当前场景的并行策略；
+- 在 1→256 的 2 次幂 batch 阶梯上逐个估算；
+- 返回满足 `TPOT ≤ 目标值` 的最大 batch；
+- 结果只改变 batch，不改变场景并行，也不会自动写入场景。
 
 ## 系统架构
 
@@ -277,7 +299,7 @@ node tools/calibrate.mjs --input samples.json --output efficiency.json --version
 
 | 项 | 结果 |
 |---|---|
-| `npm test` | 81 tests passed（12 个测试文件） |
+| `npm test` | 82 tests passed（12 个测试文件） |
 | `npm run test:e2e` | 10 项 `file://` 冒烟通过 |
 | `npm run test:reference` | 12 reference checks passed |
 | `npm run typecheck` | 通过 |

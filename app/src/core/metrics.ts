@@ -18,6 +18,72 @@ function computeDtype(op: OpCost): DType | null {
   return raw && DTYPES.has(raw as DType) ? (raw as DType) : null;
 }
 
+/** Tensor-core throughput relative to BF16/FP16 (FP4:FP8:BF16:FP32 = 4:2:1:0.5). */
+const DTYPE_RATE: Partial<Record<DType, number>> = {
+  FP4: 4,
+  MXFP4: 4,
+  W4A4: 4,
+  W4A8: 4,
+  FP8: 2,
+  MXFP8: 2,
+  INT8: 2,
+  BF16: 1,
+  FP16: 1,
+};
+
+/** Convert per-op FLOPs to equivalent FLOPs of the target dtype. */
+export function equivalentFlops(ops: OpCost[], target: DType): number {
+  const targetRate = DTYPE_RATE[target] ?? 1;
+  let total = 0;
+  for (const op of ops) {
+    if (op.flops <= 0) continue;
+    const dtype = computeDtype(op) ?? "BF16";
+    const rate = DTYPE_RATE[dtype] ?? 1;
+    total += (op.flops * targetRate) / rate;
+  }
+  return total;
+}
+
+export function fp8EquivalentFlops(ops: OpCost[]): number {
+  return equivalentFlops(ops, "FP8");
+}
+
+export interface WorkloadRatios {
+  computeIntensity: number | null;
+  flopsPerCapacity: number | null;
+  bandwidthPerCapacity: number | null;
+  flopsPerComm: number | null;
+  flops: number;
+  hbmBytes: number;
+  wireBytes: number;
+}
+
+/** Deterministic per-step workload ratios over one phase ledger. */
+export function workloadRatios(
+  ops: OpCost[],
+  phase: Phase,
+  capacityBytes: number,
+): WorkloadRatios {
+  let flops = 0;
+  let hbmBytes = 0;
+  let wireBytes = 0;
+  for (const op of ops) {
+    if (op.phase !== phase) continue;
+    flops += Math.max(0, op.flops);
+    hbmBytes += Math.max(0, op.hbmBytes);
+    wireBytes += Math.max(0, op.wireBytes);
+  }
+  return {
+    computeIntensity: hbmBytes > 0 ? flops / hbmBytes : null,
+    flopsPerCapacity: capacityBytes > 0 ? flops / capacityBytes : null,
+    bandwidthPerCapacity: capacityBytes > 0 ? hbmBytes / capacityBytes : null,
+    flopsPerComm: wireBytes > 0 ? flops / wireBytes : null,
+    flops,
+    hbmBytes,
+    wireBytes,
+  };
+}
+
 export function opPeakFlops(device: DeviceSpec, op: OpCost): number | null {
   if (op.opClass === "vector") return device.vectorFlops;
   if (op.opClass !== "gemm" && op.opClass !== "attention") return null;
@@ -41,6 +107,7 @@ export function opMbu(device: DeviceSpec, op: OpCost): number | null {
 export interface PhaseUtilization {
   mfu: number | null;
   mbu: number | null;
+  cbu: number | null;
   computeOps: number;
   durationS: number;
 }
@@ -48,6 +115,7 @@ export interface PhaseUtilization {
 /**
  * Phase-level utilization over the candidate's op ledger.
  * MFU = sum(FLOPs / op peak) / sum(all op durations); MBU = sum(HBM bytes) / (sum(duration) × HBM BW).
+ * CBU = sum(wire bytes / link capacity) / sum(duration), using the bottleneck link stored on comm ops.
  * This is an op-ledger metric, not a wall-clock cluster MFU: queueing and inter-op gaps are excluded.
  */
 export function phaseUtilization(
@@ -57,6 +125,7 @@ export function phaseUtilization(
 ): PhaseUtilization {
   const phaseOps = ops.filter((op) => op.phase === phase);
   let idealComputeS = 0;
+  let idealCommS = 0;
   let hbmBytes = 0;
   let durationS = 0;
   let computeOps = 0;
@@ -68,10 +137,15 @@ export function phaseUtilization(
       idealComputeS += op.flops / peak;
       computeOps++;
     }
+    if (op.opClass === "comm" && op.wireBytes > 0) {
+      const capacity = Number(op.inputs.capacityBw ?? op.inputs.linkBw ?? 0);
+      if (capacity > 0) idealCommS += op.wireBytes / capacity;
+    }
   }
   return {
     mfu: durationS > 0 && idealComputeS > 0 ? idealComputeS / durationS : null,
     mbu: durationS > 0 && hbmBytes > 0 ? hbmBytes / (device.hbmBw * durationS) : null,
+    cbu: durationS > 0 && idealCommS > 0 ? idealCommS / durationS : null,
     computeOps,
     durationS,
   };

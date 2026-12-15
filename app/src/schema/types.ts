@@ -329,8 +329,17 @@ export interface Candidate {
   decodeBatchS: number | null;
   prefillMfu: number | null;
   prefillMbu: number | null;
+  prefillMcu: number | null;
+  prefillCbu: number | null;
   decodeMfu: number | null;
   decodeMbu: number | null;
+  decodeMcu: number | null;
+  decodeCbu: number | null;
+  decodeComputeIntensity: number | null;
+  decodeFlopsPerCapacity: number | null;
+  decodeBandwidthPerCapacity: number | null;
+  decodeFlopsPerComm: number | null;
+  decodeFp8EquivalentFlops: number | null;
   utilization: number | null;
   queueStable: boolean;
   bottleneck: Bound | null;

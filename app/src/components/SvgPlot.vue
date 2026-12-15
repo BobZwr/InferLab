@@ -600,7 +600,8 @@ function onHover(event: PointerEvent): void {
             r="10"
             fill="transparent"
             class="point-hit"
-            @click="emit('point', point)"
+            @pointerdown.stop
+            @click.stop="emit('point', point)"
           />
           <circle
             class="point"
