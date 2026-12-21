@@ -179,6 +179,7 @@ const labels: Record<string, string> = {
   shared_down: "Shared Down",
   final_norm: "Final Norm",
   lm_head: "LM Head",
+  lm_head_allgather: "LM Head logits AllGather",
   sampler: "Sampler",
   pp_sendrecv: "PP Send/Recv",
   prefix_load: "Prefix load",

@@ -5,6 +5,8 @@ import { useRunStore } from "../stores/run";
 import { useUiStore } from "../stores/ui";
 import { getModel, getDevice } from "../catalog";
 import { estimateCandidate } from "../core/engine";
+import { buildOpGraphIr } from "../core/graph";
+import { downloadJson } from "../export/report";
 import { opMbu, opMfu, opPeakFlops, phaseUtilization } from "../core/metrics";
 import { fmtBytes, fmtMs, fmtNumber, fmtPct, fmtUs, formatShape } from "../ui/format";
 import ChartFrame from "../components/ChartFrame.vue";
@@ -57,6 +59,7 @@ const labels: Record<string, string> = {
   shared_down: "Shared Down",
   final_norm: "Final Norm",
   lm_head: "LM Head",
+  lm_head_allgather: "LM Head logits AllGather",
   sampler: "Sampler",
   pp_sendrecv: "PP Send/Recv",
   prefix_load: "Prefix load",
@@ -273,6 +276,16 @@ function selectRow(row: Record<string, unknown>): void {
   if (typeof id === "string") ui.selectedOpId = id;
 }
 
+function exportGraph(): void {
+  if (!selected.value) {
+    ui.toast("先选择一个候选");
+    return;
+  }
+  const graph = buildOpGraphIr(selected.value);
+  downloadJson("inferlab-op-graph-ir.json", graph);
+  ui.toast("已导出算子账 Graph IR（线性顺序，不是架构 DAG）");
+}
+
 function jumpStructure(): void {
   if (selectedOp.value) {
     ui.selectedLayer = selectedOp.value.layer;
@@ -302,6 +315,7 @@ function jumpStructure(): void {
           <option v-for="layer in model?.numLayers ?? 0" :key="layer" :value="layer - 1">L{{ String(layer - 1).padStart(2, "0") }}</option>
           <option :value="-2">Output</option>
         </select>
+        <button class="small" :disabled="!selected" @click="exportGraph">导出 Graph IR</button>
         <button class="small" @click="jumpStructure">返回层序 →</button>
       </div>
     </div>

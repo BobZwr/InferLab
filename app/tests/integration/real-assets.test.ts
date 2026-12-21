@@ -10,6 +10,9 @@ import {
 } from "../../src/catalog/customHardware";
 import { exportAssetBundle, importAssetBundle } from "../../src/catalog/bundle";
 import { estimateCandidate, scanScene } from "../../src/core/engine";
+import { buildPlacement } from "../../src/core/placement/ranks";
+import { resolvePrecision } from "../../src/core/ir/shapes";
+import { estimateMemory } from "../../src/core/schedule/memory";
 
 describe("real assets", () => {
   it("exposes only real assets in the selectable catalog", () => {
@@ -103,7 +106,115 @@ describe("real assets", () => {
     expect(candidate.status).not.toBe("OOM");
     expect(candidate.opCosts.length).toBeGreaterThan(100);
     expect(candidate.peakBytes).not.toBeNull();
-    expect(candidate.peakBytes!).toBeLessThan(64e9);
+    expect(candidate.peakBreakdown?.residentBytes).toBeLessThan(64e9);
+    expect(candidate.peakBreakdown?.residentBytes).toBeGreaterThan(50e9);
+    expect(candidate.peakBytes!).toBeGreaterThan(candidate.peakBreakdown!.residentBytes);
+    expect(candidate.peakBreakdown?.weightsBytes).toBeGreaterThan(55e9);
+    expect(candidate.peakBreakdown?.kvBytes).toBeLessThan(1e9);
+  }, 30000);
+
+  it("matches official checkpoint weight ledgers and generic weight formulas for every Qwen model", () => {
+    const cases = [
+      { id: "qwen3.5-27b", gpuBytes: 55_562_872_800, hostBytes: 0 },
+      { id: "qwen3.5-35b-a3b", gpuBytes: 71_903_655_008, hostBytes: 0 },
+      { id: "qwen3.5-397b-a17b", gpuBytes: 806_795_875_168, hostBytes: 0 },
+      { id: "qwen4-35b-a3b", gpuBytes: 72_685_606_392, hostBytes: 40_960_917_504 },
+    ];
+    const topo = getTopology("huawei-atlas-900-a3")!;
+    const device = getDevice("nvidia-b200-sxm-192gb")!;
+    const base = createRealScene();
+    for (const item of cases) {
+      const model = getModel(item.id)!;
+      const precision = model.precisionOptions!.find((option) => option.id === "official-bf16")!.precision;
+      const ledger = model.weightLedgers!["official-bf16"];
+      expect(
+        ledger.replicatedBytes +
+          ledger.tpShardedBytes +
+          (ledger.kvShardedBytes ?? 0) +
+          ledger.distributedBytes +
+          (ledger.hostBytes ?? 0),
+      ).toBe(ledger.totalBytes);
+      expect(ledger.totalBytes - (ledger.hostBytes ?? 0)).toBe(item.gpuBytes);
+      expect(ledger.hostBytes ?? 0).toBe(item.hostBytes);
+
+      // Generic fallback (PP>1 / imported configs) must reconstruct the checkpoint without the ledger.
+      const genericModel = { ...model, weightLedgers: undefined };
+      const scene = {
+        ...base,
+        modelId: model.id,
+        precision,
+        parallel: { tp: 1, pp: 1, dp: 1, pcp: 1, dcp: 1, ep: 1 },
+        workload: { prompt: 16, output: 4, batchPerReplica: 1, arrivalRps: 0 },
+      };
+      const placement = buildPlacement(
+        scene,
+        genericModel,
+        device,
+        topo,
+        resolvePrecision(precision, device),
+      );
+      const memory = estimateMemory({
+        placement,
+        phase: "D",
+        batch: 1,
+        residentTokens: 16,
+        tokensForOps: 1,
+        commBytes: 0,
+        expected: false,
+        stageLayers: placement.layersPerStage[0],
+        stageIndex: 0,
+        stageCount: 1,
+      });
+      expect(Math.abs(memory.weightsBytes - item.gpuBytes) / item.gpuBytes).toBeLessThan(1e-6);
+      expect(memory.hostWeightBytes).toBe(item.hostBytes);
+    }
+
+    const cardCases = [
+      {
+        id: "qwen3.5-27b",
+        parallel: { tp: 4, pp: 1, dp: 1, pcp: 1, dcp: 1, ep: 1 },
+        expected: 14_582_858_592,
+        hostBytes: 0,
+      },
+      {
+        id: "qwen3.5-35b-a3b",
+        parallel: { tp: 4, pp: 1, dp: 4, pcp: 1, dcp: 1, ep: 16 },
+        expected: 6_308_367_232,
+        hostBytes: 0,
+      },
+      {
+        id: "qwen4-35b-a3b",
+        parallel: { tp: 4, pp: 1, dp: 4, pcp: 1, dcp: 1, ep: 16 },
+        expected: 6_504_664_760,
+        hostBytes: 40_960_917_504,
+      },
+    ];
+    for (const item of cardCases) {
+      const model = getModel(item.id)!;
+      const precision = model.precisionOptions!.find((option) => option.id === "official-bf16")!.precision;
+      const scene = {
+        ...base,
+        modelId: model.id,
+        precision,
+        parallel: item.parallel,
+        workload: { prompt: 16, output: 4, batchPerReplica: 1, arrivalRps: 0 },
+      };
+      const placement = buildPlacement(scene, model, device, topo, resolvePrecision(precision, device));
+      const memory = estimateMemory({
+        placement,
+        phase: "D",
+        batch: 1,
+        residentTokens: 16,
+        tokensForOps: 1,
+        commBytes: 0,
+        expected: false,
+        stageLayers: placement.layersPerStage[0],
+        stageIndex: 0,
+        stageCount: 1,
+      });
+      expect(memory.weightsBytes).toBe(item.expected);
+      expect(memory.hostWeightBytes).toBe(item.hostBytes);
+    }
   }, 30000);
 
   it("models Qwen4 hybrid attention with linear and full layers", () => {

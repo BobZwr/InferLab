@@ -104,6 +104,10 @@ export interface VisionSpec {
   heads: number;
   intermediate: number;
   patchSize: number;
+  downsampleRatio?: number;
+  inChannels?: number;
+  temporalPatchSize?: number;
+  numPositionEmbeddings?: number;
 }
 
 export interface EngramSpec {
@@ -118,6 +122,42 @@ export interface SparseAttentionSpec {
   indexerHeadDim: number;
   topK: number;
   compressRatios: number[];
+  /** Query/key head split for indexers whose projection is (qHeads + kvHeads) x headDim. */
+  indexerKvHeads?: number;
+}
+
+export interface HyperConnectionSpec {
+  count: number;
+  lowrank: number;
+}
+
+/** Per-layer embedding (PLE) and hashed n-gram table (Qwen4). */
+export interface PleSpec {
+  /** 0-based decoder layer ids carrying a PLE layer. */
+  layerIds: number[];
+  convKernel: number;
+  keyWidth: number;
+  valueWidth: number;
+  /** (ngram_size - 1) x heads_per_ngram. */
+  ngramHeads: number;
+  ngramVocabBase: number;
+  ngramVocabDivisibleBy: number;
+  ngramDim: number;
+  /** Total n-gram rows override; derived from the prime-padded config when omitted. */
+  ngramRows?: number;
+  /** Keep the n-gram table in host memory instead of accelerator resident weights. */
+  hostOffload?: boolean;
+}
+
+export interface WeightLedger {
+  totalBytes: number;
+  distributedBytes: number;
+  tpShardedBytes: number;
+  /** K/V projections sharded by min(tp, kvHeads); omitted for models without GQA KV sharding. */
+  kvShardedBytes?: number;
+  replicatedBytes: number;
+  /** Checkpoint tensors kept in host memory (for example Qwen4 n-gram embedding). */
+  hostBytes?: number;
 }
 
 export interface ModelSpec {
@@ -138,6 +178,8 @@ export interface ModelSpec {
   maxContext?: number;
   /** Full-attention Q projection also emits a sigmoid output gate (Qwen3.5). */
   qGate?: boolean;
+  /** RMSNorm on full-attention Q/K head dimensions (Qwen3.5/Qwen4). */
+  qkNorm?: boolean;
   intermediate: number;
   vocab: number;
   tieEmbedding: boolean;
@@ -152,6 +194,10 @@ export interface ModelSpec {
     valueHeadDim: number;
     convKernel: number;
   };
+  /** Gated residual hyper-connection projections (Qwen4). */
+  hyperConnection?: HyperConnectionSpec;
+  /** Per-layer embedding + hashed n-gram table (Qwen4). */
+  ple?: PleSpec;
   ffn: "dense" | "moe";
   layerTypes: Array<"dense" | "moe">;
   experts: number;
@@ -161,10 +207,14 @@ export interface ModelSpec {
   sharedIntermediate?: number;
   window: number | null;
   mla: MlaSpec | null;
+  /** Optional model-specific persistent KV bytes per token, keyed by resolved KV storage dtype. */
+  kvBytesPerToken?: Partial<Record<DType, number>>;
   vision?: VisionSpec;
   engram?: EngramSpec;
   sparseAttention?: SparseAttentionSpec;
   mtpLayers?: number;
+  /** Exact checkpoint-derived per-card weight partition, keyed by precision option id. */
+  weightLedgers?: Record<string, WeightLedger>;
   /** Only config-declared precision schemes; never inferred combinations. */
   precisionOptions?: ModelPrecisionOption[];
   notes: string[];
@@ -282,8 +332,11 @@ export interface MemoryTensor {
 
 export interface MemoryBreakdown {
   totalBytes: number;
+  residentBytes: number;
   capacityBytes: number;
   weightsBytes: number;
+  /** Checkpoint weights intentionally kept in host memory (CPU offload). */
+  hostWeightBytes: number;
   kvBytes: number;
   linearStateBytes: number;
   activeBytes: number;
@@ -305,6 +358,15 @@ export interface CandidatePlan {
   usedCards: number;
 }
 
+export interface FlopsBreakdown {
+  attention: number;
+  moe: number;
+  ffn: number;
+  head: number;
+  other: number;
+  total: number;
+}
+
 export interface Candidate {
   id: string;
   sceneHash: string;
@@ -313,6 +375,7 @@ export interface Candidate {
   cards: number;
   status: Status;
   peakBytes: number | null;
+  systemPeakBytes: number | null;
   peakBreakdown: MemoryBreakdown | null;
   ttftS: number | null;
   serviceTtftS: number | null;
@@ -337,9 +400,13 @@ export interface Candidate {
   decodeCbu: number | null;
   decodeComputeIntensity: number | null;
   decodeFlopsPerCapacity: number | null;
+  decodeFlopsPerCapacityS: number | null;
   decodeBandwidthPerCapacity: number | null;
+  decodeBandwidthPerCapacityS: number | null;
   decodeFlopsPerComm: number | null;
   decodeFp8EquivalentFlops: number | null;
+  decodeInt8EquivalentFlops: number | null;
+  decodeFlopsBreakdown: FlopsBreakdown | null;
   utilization: number | null;
   queueStable: boolean;
   bottleneck: Bound | null;

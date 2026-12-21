@@ -183,7 +183,30 @@
   "notes": [
     "官方 config.json（text_config）已核对；Qwen3.5-27B dense，64 层，hidden 5120，FFN 17408。",
     "16 层 full_attention + 48 层 linear_attention（每 4 层一次 full）；full 层含 attn_output_gate，Q 投影按双倍宽度计。",
-    "MTP（1 层）、视觉塔和 262K 原生多模态路径未实现；状态 partial。"
+    "权重按官方 checkpoint 张量头核对：27,781,427,952 参数 / 55.56 GB（含 1 层 MTP 0.425B、视觉塔 0.461B，以及 GDN 的 qkv/z/a/b、conv1d、A_log/dt_bias、RMSNormGated）。",
+    "MTP 权重与额外 full-attention KV、视觉塔权重已计入容量；视觉编码与 MTP 投机解码仍仅作代理/未进入算子成本，chunked prefill 与 262K 多模态路径未完整建模。"
   ],
-  "maxContext": 262144
+  "maxContext": 262144,
+  "vision": {
+    "layers": 27,
+    "hidden": 1152,
+    "heads": 16,
+    "intermediate": 4304,
+    "patchSize": 16,
+    "downsampleRatio": 2,
+    "inChannels": 3,
+    "temporalPatchSize": 2,
+    "numPositionEmbeddings": 2304
+  },
+  "qkNorm": true,
+  "mtpLayers": 1,
+  "weightLedgers": {
+    "official-bf16": {
+      "totalBytes": 55562872800,
+      "replicatedBytes": 922853856,
+      "tpShardedBytes": 54283503104,
+      "kvShardedBytes": 356515840,
+      "distributedBytes": 0
+    }
+  }
 }

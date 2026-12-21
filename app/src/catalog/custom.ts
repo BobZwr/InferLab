@@ -38,16 +38,29 @@ function numberArrayField(source: Record<string, unknown>, key: string): number[
   return value.filter((item): item is number => typeof item === "number" && Number.isFinite(item));
 }
 
+function textConfigOf(root: Record<string, unknown>): {
+  text: Record<string, unknown>;
+  nestedKey: string | null;
+} {
+  for (const key of ["text_config", "language_config", "llm_config", "language_model_config"]) {
+    const candidate = objectField(root, key);
+    if (candidate && (candidate.num_hidden_layers !== undefined || candidate.hidden_size !== undefined)) {
+      return { text: candidate, nestedKey: key };
+    }
+  }
+  return { text: root, nestedKey: null };
+}
+
 export function importModelConfig(raw: unknown): ImportModelResult {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new Error("config.json 顶层必须是对象");
   }
   const root = raw as Record<string, unknown>;
-  const text =
-    typeof root.text_config === "object" && root.text_config !== null
-      ? (root.text_config as Record<string, unknown>)
-      : root;
   const warnings: string[] = [];
+  const { text, nestedKey } = textConfigOf(root);
+  if (nestedKey) {
+    warnings.push(`使用嵌套 ${nestedKey} 作为文本配置；已忽略外层多模态字段。`);
+  }
   const numLayers = numberField(text, ["num_hidden_layers", "num_layers"], 0);
   const hidden = numberField(text, ["hidden_size", "d_model"], 0);
   const qHeads = numberField(text, ["num_attention_heads", "n_head"], 0);
@@ -56,6 +69,15 @@ export function importModelConfig(raw: unknown): ImportModelResult {
   if (qHeads <= 0) throw new Error("缺少 num_attention_heads");
   const headDim = numberField(text, ["head_dim"], Math.floor(hidden / qHeads));
   const maxContext = numberField(text, ["max_position_embeddings", "max_context"], 0);
+  const kvMapRaw =
+    objectField(text, "kv_bytes_per_token") ?? objectField(root, "kv_bytes_per_token");
+  const kvBytesPerToken = kvMapRaw
+    ? (Object.fromEntries(
+        Object.entries(kvMapRaw).filter(
+          ([, value]) => typeof value === "number" && Number.isFinite(value) && value > 0,
+        ),
+      ) as Partial<Record<DType, number>>)
+    : undefined;
   const kvHeads = numberField(text, ["num_key_value_heads", "num_kv_heads"], qHeads);
   const intermediate = numberField(text, ["intermediate_size", "ffn_hidden_size"], hidden * 4);
   const vocab = numberField(text, ["vocab_size"], 32000);
@@ -116,7 +138,19 @@ export function importModelConfig(raw: unknown): ImportModelResult {
       );
     }
   }
-  const qGate = boolField(text, ["attn_output_gate"], false);
+  const modelType = String(text.model_type ?? root.model_type ?? "").toLowerCase();
+  const qGate =
+    boolField(text, ["attn_output_gate"], false) ||
+    (/^qwen4/.test(modelType) && text.output_gate_type !== undefined);
+  const qkNorm =
+    boolField(text, ["qk_norm", "attn_qk_norm"], false) ||
+    /^(qwen3_5|qwen4)/.test(modelType);
+  if (Array.isArray(text.swa_pattern)) {
+    warnings.push("识别到 swa_pattern；当前只按全局 sliding_window 处理，未逐层展开窗口。");
+  }
+  if (objectField(text, "speculative_config") || objectField(root, "speculative_config")) {
+    warnings.push("识别到 speculative_config；当前只记录 MTP 层数，未接入草稿模型/树验证成本。");
+  }
   const linearAttention =
     attentionLayerTypes?.includes("linear")
       ? {
@@ -135,8 +169,39 @@ export function importModelConfig(raw: unknown): ImportModelResult {
         heads: numberField(visionRaw, ["num_heads", "num_attention_heads"], 0),
         intermediate: numberField(visionRaw, ["intermediate_size"], 0),
         patchSize: numberField(visionRaw, ["patch_size"], 0),
+        downsampleRatio: numberField(
+          visionRaw,
+          ["downsample_ratio", "spatial_merge_size"],
+          2,
+        ),
+        inChannels: numberField(visionRaw, ["in_channels"], 3),
+        temporalPatchSize: numberField(visionRaw, ["temporal_patch_size"], 2),
+        numPositionEmbeddings: numberField(visionRaw, ["num_position_embeddings"], 2304),
       }
     : undefined;
+  const hcCount = numberField(text, ["hc_count"], 0);
+  const hcLowrank = numberField(text, ["hc_lowrank"], 0);
+  const hyperConnection =
+    hcCount > 1 && hcLowrank > 0 ? { count: hcCount, lowrank: hcLowrank } : undefined;
+  const pleLayerIdsRaw = numberArrayField(text, "ple_layer_ids");
+  const pleEmbedDim = numberField(text, ["ple_embed_dim"], hidden);
+  const ngramSize = numberField(text, ["ngram_size"], 0);
+  const headsPerNgram = numberField(text, ["heads_per_ngram"], 0);
+  const ngramHeads = Math.max(0, (ngramSize - 1) * headsPerNgram);
+  const ple =
+    pleLayerIdsRaw.length > 0 && pleEmbedDim > 0 && ngramHeads > 0 && pleEmbedDim % ngramHeads === 0
+      ? {
+          layerIds: pleLayerIdsRaw.filter((id) => id >= 1).map((id) => id - 1),
+          convKernel: numberField(text, ["ple_conv_kernel_size"], 4),
+          keyWidth: hidden * Math.max(1, hcCount),
+          valueWidth: pleEmbedDim,
+          ngramHeads,
+          ngramVocabBase: numberField(text, ["ngram_vocab_size_base"], 0),
+          ngramVocabDivisibleBy: numberField(text, ["make_ngram_vocab_size_divisible_by"], 1),
+          ngramDim: pleEmbedDim / ngramHeads,
+          hostOffload: true,
+        }
+      : undefined;
   const engramIds = numberArrayField(text, "engram_layer_ids");
   const engramEmbeddings = numberArrayField(text, "engram_num_embeddings");
   const engram =
@@ -149,16 +214,25 @@ export function importModelConfig(raw: unknown): ImportModelResult {
         }
       : undefined;
   const indexerHeads = numberField(text, ["index_n_heads", "indexer_n_heads"], 0);
+  const indexerKvHeadsRaw = numberField(text, ["indexer_kv_heads"], 0);
   const sparseAttention =
     indexerHeads > 0
       ? {
           indexerHeads,
           indexerHeadDim: numberField(text, ["index_head_dim", "indexer_head_dim"], 0),
-          topK: numberField(text, ["index_topk", "indexer_top_k"], 0),
+          topK: numberField(
+            text,
+            ["index_topk", "indexer_top_k", "indexer_budget"],
+            0,
+          ),
           compressRatios: numberArrayField(text, "compress_ratios"),
+          ...(indexerKvHeadsRaw > 0 ? { indexerKvHeads: indexerKvHeadsRaw } : {}),
         }
       : undefined;
-  const mtpLayers = numberField(text, ["num_nextn_predict_layers", "mtp_num_hidden_layers"], 0);
+  const mtpConfig = objectField(text, "mtp");
+  const mtpLayers =
+    numberField(text, ["num_nextn_predict_layers", "mtp_num_hidden_layers"], 0) ||
+    (mtpConfig ? numberField(mtpConfig, ["num_hidden_layers"], 0) : 0);
   const norm = numberField(text, ["layer_norm_eps"], 0) > 0 ? "LayerNorm" : "RMSNorm";
   const hiddenAct = String(text.hidden_act ?? text.activation ?? "silu").toLowerCase();
   const activation = hiddenAct.includes("gelu") ? "GELU" : "SwiGLU";
@@ -210,7 +284,11 @@ export function importModelConfig(raw: unknown): ImportModelResult {
     kvHeads,
     headDim,
     maxContext: maxContext > 0 ? maxContext : undefined,
+    kvBytesPerToken,
     qGate,
+    qkNorm,
+    hyperConnection,
+    ple,
     intermediate,
     vocab,
     tieEmbedding: boolField(text, ["tie_word_embeddings"], false),
@@ -243,10 +321,12 @@ export function importModelConfig(raw: unknown): ImportModelResult {
       "从 config.json 解析；未执行 auto_map 或远程代码。",
       "导入字段未经真实权重与框架支持核验，状态为 partial。",
       ...(attentionLayerTypes ? [`注意力层型：${attentionLayerTypes.filter((v) => v === "full").length} full / ${attentionLayerTypes.filter((v) => v === "linear").length} linear。`] : []),
-      ...(vision ? ["识别到 vision_config；视觉塔成本尚未接入主账。"] : []),
-      ...(engram ? ["识别到 Engram 配置；Host DDR 查表成本尚未接入主账。"] : []),
-      ...(sparseAttention ? ["识别到稀疏注意力/Indexer 参数；当前按 dense attention 计，未计 Indexer。"] : []),
-      ...(mtpLayers > 0 ? [`识别到 ${mtpLayers} 层 MTP；投机解码成本尚未接入主账。`] : []),
+      ...(vision ? ["识别到 vision_config；视觉塔权重已计入容量，视觉编码计算尚未接入算子成本。"] : []),
+      ...(hyperConnection ? [`识别到 Gated Residual / hyper-connection（${hyperConnection.count} 路，lowrank ${hyperConnection.lowrank}）；权重已计入。`] : []),
+      ...(ple ? [`识别到 PLE/ngram（${ple.layerIds.length} 层，${ple.ngramHeads} 个 n-gram 头）；n-gram 表默认按 Host offload 计入 hostWeightBytes。`] : []),
+      ...(engram ? ["识别到 Engram 配置；Host DDR 查表按代理接入主账。"] : []),
+      ...(sparseAttention ? ["识别到稀疏注意力/Indexer 参数；权重按投影计入，计算仍按 dense attention 代理且未计 Indexer。"] : []),
+      ...(mtpLayers > 0 ? [`识别到 ${mtpLayers} 层 MTP；权重与额外 full-attention KV 已计入容量，投机解码成本尚未接入主账。`] : []),
     ],
   };
   return { model, warnings };

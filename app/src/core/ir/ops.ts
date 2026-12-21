@@ -518,7 +518,8 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
           activation: placement.precision.expert,
           assumptions: [
             "Grouped GEMM 按 EP rank 的预计非空专家累计；权重只对活跃组读取",
-            "perExpert 按 tokens×topK/EP 均分，未使用路由倾斜分布",
+            "活跃专家按 min(experts, tokens×topK) 饱和；本地活跃 = min(localExperts, tokens×topK/EP)",
+            "perExpert 按本地 assignments / 本地活跃专家均分，未使用路由倾斜分布",
           ],
         }),
       );
@@ -707,6 +708,18 @@ export function buildStageOps(input: StageOpsInput): StageOpsResult {
         assumptions: [model.tieEmbedding ? "输入输出权重共享，容量只计一次" : "LM Head 独立权重"],
       }),
     );
+    if (p.tp > 1) {
+      add(
+        commCost(makeCtx(-2), {
+          id: nextId(-2, "lm_head_allgather"),
+          algorithm: "allgather",
+          members: tpGroup.members,
+          bytes: opBatch * localVocab * acts,
+          kind: "lm_head_allgather",
+          sourceIds: ["lm_head"],
+        }),
+      );
+    }
     add(
       vectorCost(makeCtx(-2), {
         id: nextId(-2, "sampler"),

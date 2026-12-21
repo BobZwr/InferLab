@@ -176,7 +176,30 @@
   "notes": [
     "官方 config.json（text_config）已核对；Qwen3.5-397B-A17B，60 层，512 专家 top-10 + 1 共享专家。",
     "45 层 linear_attention + 15 层 full_attention；full 层含 attn_output_gate。",
-    "MTP、视觉塔与原生多模态路径未实现；线性层按 conv/gate/scan/state 代理，状态 partial。"
+    "权重按官方 checkpoint 张量头核对：403,397,928,944 参数 / 806.80 GB（含 1 层 512 专家 MTP 6.596B、视觉塔 0.456B；主干约 396.35B，对应 397B 命名口径）。",
+    "MTP 权重与额外 full-attention KV、视觉塔权重已计入容量；线性层算子为 conv/gate/scan/state 代理，视觉与 MTP 投机成本尚未精确接入。"
   ],
-  "maxContext": 262144
+  "maxContext": 262144,
+  "vision": {
+    "layers": 27,
+    "hidden": 1152,
+    "heads": 16,
+    "intermediate": 4304,
+    "patchSize": 16,
+    "downsampleRatio": 2,
+    "inChannels": 3,
+    "temporalPatchSize": 2,
+    "numPositionEmbeddings": 2304
+  },
+  "qkNorm": true,
+  "mtpLayers": 1,
+  "weightLedgers": {
+    "official-bf16": {
+      "totalBytes": 806795875168,
+      "replicatedBytes": 1169428448,
+      "tpShardedBytes": 19513213824,
+      "kvShardedBytes": 134217728,
+      "distributedBytes": 785979015168
+    }
+  }
 }

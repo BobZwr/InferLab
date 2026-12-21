@@ -10,7 +10,7 @@ InferLab 是一个可复算、离线运行的大模型推理部署估算器。�
 
 | 可估算模型 | 硬件 | 测试 | 离线产物 |
 |---:|---:|---:|---:|
-| 5 + 2 待补 config | 11 台（8 datasheet / 3 estimated） | 82 tests · 10 E2E | 单文件约 1.6 MB |
+| 5 + 2 待补 config | 11 台（8 datasheet / 3 estimated） | 84 tests · 10 E2E | 单文件约 1.6 MB |
 
 > 想先理解这个单文件 HTML 的结构、页面、交互和调试方式？见 [docs/HTML_APP_GUIDE.md](docs/HTML_APP_GUIDE.md)。
 
@@ -62,8 +62,8 @@ InferLab 是一个可复算、离线运行的大模型推理部署估算器。�
 |---|---|
 | 总览与帕累托 | 阶段 KPI、MFU/MBU/MCU/CBU、Workload 四比值、瓶颈构成、卡级拓扑、Prefill/Decode 双前沿、候选表、拒绝原因、状态/排序过滤 |
 | 模型结构 | 真实层号与 PP stage、Input/Block/Output、Norm/QKV/Attention/MoE 节点、融合机会、点击跳算子账 |
-| 算子分析 | P/D 切换、shape、循环、执行单元、FLOPs、HBM/L2、强度、MFU/MBU、算力/带宽利用率、代入式、Batch-ITL 曲线 |
-| 并行策略 | TP/PP/DP/PCP/DCP/EP 着色、域边框、通信组、Q 头/专家放置、PP stage 与显存 |
+| 算子分析 | P/D 切换、shape、循环、执行单元、FLOPs、HBM/L2、强度、MFU/MBU、算力/带宽利用率、代入式、Batch-ITL 曲线、算子账 Graph IR 导出 |
+| 并行策略 | TP/PP/DP/PCP/DCP/EP 着色、域边框、通信组、Q 头/专家放置、TP AllReduce、EP Dispatch/Combine、LM Head logits AllGather、PP stage 与显存 |
 | PD 分离 | 预算、P/D 设备、预算步长、首 token、到达率、KV 链路、容量曲线、配比明细、最多 5 组方案 |
 | 敏感性 | 硬件 compute/vector/HBM/L2/容量/通信倍率、序列长度、EP、Batch、精度、EPLB；扫描点带 MFU/MBU/MCU/CBU 与瓶颈；Batch 页签支持按 TPOT 反解最大 batch |
 | 端到端 SLO | 复用已选配置扫描长度，TTFT/ITL/E2E 曲线、SLO 门限、逐长度表 |
@@ -83,12 +83,14 @@ InferLab 是一个可复算、离线运行的大模型推理部署估算器。�
 
 - **MFU** = `Σ(FLOPs_i / 该算子计算峰值_i) / Σ(算子账时长_i)`
 - **MBU** = `Σ HBM 字节_i / (Σ 算子账时长_i × HBM 带宽)`
-- **MCU** = `阶段峰值显存 / 设备显存容量`
+- **MCU** = `常驻峰值（权重 + KV + 线性状态）/ 设备显存容量`
 - **CBU** = `Σ(通信字节_i / 瓶颈链路带宽_i) / Σ(算子账时长_i)`
 
-算子页按每个算子的实际计算精度选峰值：GEMM/Attention 用 FP8/FP4/INT8/BF16 的对应峰值，Vector 用 `vectorFlops`，不会把 INT8/FP8 算子拿 BF16 峰值比较。总览候选表同时显示 `MFU/MBU/MCU/CBU(P)` 和 `(D)`；当前候选卡片还显示 Decode 的 Workload 四比值与 FP8 等效 FLOPs。
+算子页按每个算子的实际计算精度选峰值：GEMM/Attention 用 FP8/FP4/INT8/BF16 的对应峰值，Vector 用 `vectorFlops`，不会把 INT8/FP8 算子拿 BF16 峰值比较。总览候选表同时显示 `MFU/MBU/MCU/CBU(P)` 和 `(D)`；当前候选卡片还显示 Decode 的 Workload 四比值与 FP8/INT8 等效 FLOPs。
 
-这些值是**账内效率**：分母是算子账时长，包含 launch 和当前算子的 HBM/L2 stall，但**不包含**排队、请求间隙和跨算子调度空洞。因此适合回答“这个候选是计算受限、带宽受限、显存容量受限还是通信受限”，不等同于集群端到端的实测值。
+这些值是**账内效率**：分母是算子账时长，包含 launch 和当前算子的 HBM/L2 stall，但**不包含**排队、请求间隙和跨算子调度空洞。因此适合回答“这个候选是计算受限、带宽受限、显存容量受限还是通信受限”，不等同于集群端到端的实测值。容量判定按常驻（权重+KV+线性状态）与设备显存比较；若含激活/通信/workspace 的运行缓冲峰值超限，会给出独立警告而不直接判 OOM。
+
+MoE 的活跃专家读取按 `min(experts, tokens × topK)` 饱和；每个 EP rank 的本地活跃专家为 `min(localExperts, tokens × topK / EP)`，避免 batch 增大后仍按全部专家读取。
 
 判断方法：
 
@@ -103,11 +105,22 @@ InferLab 是一个可复算、离线运行的大模型推理部署估算器。�
 总览的“当前候选”卡片提供 Decode 阶段四个系统比值：
 
 - **计算强度** = FLOPs / HBM 字节（FLOP/B）
-- **FLOPS/容量** = FLOPs / 峰值显存（FLOP/B）
-- **BW/容量** = HBM 字节 / 峰值显存
+- **FLOPS/容量** = FLOPs / 峰值显存（FLOP/B；同时给出 /s 口径）
+- **BW/容量** = HBM 字节 / 峰值显存（同时给出 /s 口径）
 - **FLOPS/通信** = FLOPs / 通信字节（FLOP/B）
 
-同时给出 **FP8 等效 FLOPs**：按 `FP4:FP8:BF16:FP32 = 4:2:1:0.5` 的 Tensor Core 吞吐比，把混合精度算子折算到 FP8 口径。该值用于跨精度比较，不改变算子原始 FLOPs 或时延。
+当前候选卡片还给出 Decode **FLOPs 构成**：Attention、MoE、FFN、Head、Other 的占比，按算子账中的 kind 分类聚合。
+
+同时给出 **FP8 / INT8 等效 FLOPs**：按 `FP4:FP8:BF16:FP32 = 4:2:1:0.5` 的 Tensor Core 吞吐比，把混合精度算子折算到目标精度口径。该值用于跨精度比较，不改变算子原始 FLOPs 或时延。
+
+### 算子账 Graph IR
+
+算子分析页可导出 `inferlab-op-graph-ir.json`：
+
+- P/D 两个 phase 分别包含 `nodes` 和 `edges`；
+- 节点带 shape、dtype、formulaId、FLOPs、HBM/L2、wire bytes、duration、assumptions；
+- 边是按算子账执行顺序串联的 `order` 边；
+- `graphKind = linear-op-ledger`，明确不是架构 DAG 或官方执行图。
 
 ### TPOT 约束反解 batch
 
@@ -240,7 +253,22 @@ npm run build:offline
 
 入口：顶部“更多”、资产管理页“预置场景”、场景配置 → 模型与精度。
 
-V4.1-Flash 的 `compress_ratios`、DSA indexer、Engram、`hc_mult`、视觉塔尚未实现，当前按 **MLA-like + window=128** 代理；结果标记 `partial`，不是精确性能承诺。
+V4.1-Flash 的显存已做权重与 KV 对齐：W8A8 checkpoint 按 797.413 GB 对账、官方 FP8/FP4 按 510.286 GB 对账，并按 DP-replicated / TP-sharded / EP-distributed 分区计算单卡权重（默认 TP4/DP4/EP16 下 W8A8 约 57.71 GB/卡）；KV 容量按 per-token 布局覆盖（官方 890 B/token，W8A8 Atlas A3 运行时 2,885 B/token），不再按 40 层 MLA latent 重复计。容量判定按常驻权重+KV；若含激活/通信/workspace 的运行缓冲峰值超限，会单独告警。DSA/CSA indexer、`hc_mult` 与视觉塔算子仍未进入成本路径（视觉塔权重已计入账本），当前仍按 **MLA-like + window=128** 代理，结果标记 `partial`。
+
+### 权重口径（五个可估算模型逐一核对）
+
+根目录 `app/src/catalog/configs/*.json` 中的 `weightLedgers` 来自官方 checkpoint 的 safetensors 张量头（逐张量统计，而非按模型名估参数量），并按推理切分规则拆为 replicated / TP-sharded / K-V-head-sharded / EP-distributed；`kvSharded` 按 `min(TP, kvHeads)` 切分，MTP 的 full-attention KV 也计入 KV 容量。PP>1 或导入配置走通用公式，覆盖 GDN（`in_proj_qkv/z/a/b`、`conv1d`、`A_log/dt_bias`、`RMSNormGated`）、full-attention Q/K norm、SwiGLU/MoE、shared-expert gate、MTP 与完整视觉塔（ViT + PatchMerger）。
+
+| 模型 | checkpoint 参数 / 字节 | BF16 checkpoint | 单卡权重示例 | 构成 |
+|---|---:|---:|---:|---|
+| Qwen3.5-27B | 27,781,427,952 | 55.56 GB | 14.58 GB（TP4/KV4） | 主干 26.90B + MTP 0.425B + 视觉塔 0.461B |
+| Qwen3.5-35B-A3B | 35,951,822,704 | 71.90 GB | 6.31 GB（TP4/DP4/EP16） | 主干 34.66B（256 专家）+ MTP 0.845B + 视觉塔 0.447B |
+| Qwen3.5-397B-A17B | 403,397,928,944 | 806.80 GB | 28.24 GB（TP8/DP4/EP32） | 主干 396.35B（512 专家）+ MTP 6.596B + 视觉塔 0.456B |
+| Qwen4-35B-A3B | 56,823,261,843 | 113.65 GB | 6.50 GB（TP4/DP4/EP16）+ Host 表 40.96 GB | 主干 34.66B + n-gram 表 20.48B + MTP 0.859B + 视觉塔 0.447B + hyper 0.356B + PLE 0.021B + indexer 0.014B |
+| DeepSeek-V4.1-Flash W8A8 | 797,413,430,664 B | — | 57.71 GB（TP4/DP4/EP16） | 含 Engram 表、DSpark 草稿头、视觉塔 |
+| DeepSeek-V4.1-Flash 官方 FP8/FP4 | 510,286,023,000 B | — | — | 同上 |
+
+Qwen4 的 PLE `ngram_embedding` 表（20.48B 参数 / 40.96 GB）按官方 `_no_placement_params` / vLLM `--engram-config cpu_offload` 口径计入 `hostWeightBytes`，不计入加速器常驻权重；若需要全表驻留 GPU，容量判断需额外加上该 40.96 GB。通用权重公式在 TP1/EP1 下可逐模型重建 checkpoint 账本（忽略 F32 小参数与 I64 元数据，相对误差 < 1e-6），测试用例逐模型锁定。
 
 ### Qwen3.5（dense + MoE）
 
@@ -252,11 +280,11 @@ V4.1-Flash 的 `compress_ratios`、DSA indexer、Engram、`hc_mult`、视觉塔�
 | Qwen3.5-35B-A3B | MoE 256 专家 top-8 + 1 共享 | 40 | 10 full + 30 linear | 512 |
 | Qwen3.5-397B-A17B | MoE 512 专家 top-10 + 1 共享 | 60 | 15 full + 45 linear | 1024 |
 
-三者都开启 `attn_output_gate`：full 层 Q 投影按双倍宽度计入 FLOPs 和权重，并单独生成 `attn_gate` 向量算子；linear 层按 conv/gate/scan/state 代理，只有 full 层写 KV。MTP（1 层）、视觉塔和原生多模态路径未实现，状态 `partial`。
+三者都开启 `attn_output_gate`：full 层 Q 投影按双倍宽度计入 FLOPs 和权重，并单独生成 `attn_gate` 向量算子；linear 层按 conv/gate/scan/state 代理，只有 full 层写 KV。1 层 MTP 与视觉塔的权重、以及 MTP 额外 full-attention KV 已计入容量；视觉编码算子成本与 MTP 投机解码成本尚未精确接入，状态 `partial`。
 
 ### Qwen4-35B-A3B
 
-官方 config 为 40 层、hidden 2048、16 Q / 2 KV 头、head_dim 256、256 专家 top-8、vocab 248320。注意力是 **30 层 linear_attention + 10 层 full_attention**（每 4 层一次 full），线性层按 conv/gate/scan/state 代理，只有 full 层写 KV；MTP/ngram/PLE/视觉塔未实现，状态 `partial`。
+官方 config 为 40 层、hidden 2048、16 Q / 2 KV 头、head_dim 256、256 专家 top-8、vocab 248320。注意力是 **30 层 linear_attention + 10 层 full_attention**（每 4 层一次 full），full 层含 qGate、QK norm 与 QSA indexer；线性层按 conv/gate/scan/state 代理，只有 full 层写 KV。权重账本按 checkpoint 逐张量核对（见上表，含 n-gram/PLE、hyper-connection、indexer、MTP、视觉塔）；n-gram 表默认 Host offload，MTP 权重与 KV 已计入容量，indexer/稀疏注意力与 MTP 投机算子成本尚未精确接入，状态 `partial`。
 
 ## 硬件数据与校准
 
@@ -299,7 +327,7 @@ node tools/calibrate.mjs --input samples.json --output efficiency.json --version
 
 | 项 | 结果 |
 |---|---|
-| `npm test` | 82 tests passed（12 个测试文件） |
+| `npm test` | 86 tests passed（12 个测试文件） |
 | `npm run test:e2e` | 10 项 `file://` 冒烟通过 |
 | `npm run test:reference` | 12 reference checks passed |
 | `npm run typecheck` | 通过 |
@@ -357,7 +385,8 @@ E2E 覆盖：全页导航、搜索因素、图表数据源切换、官方 FP8/FP
 ## 已知限制与路线
 
 - **效率未实测**：没有目标硬件的 per-op 日志；`assumed-v1` 只是假设档，不是校准值。
-- **V4.1 高级路径代理**：Engram Host DDR 查表已按带宽代理接入；DSA/CSA indexer、hc_mult、视觉塔仍未进入成本路径，长上下文成本会偏离。
+- **V4.1 高级路径代理**：Engram Host DDR 查表已按带宽代理接入；权重账本含视觉塔，但 DSA/CSA indexer、hc_mult 与视觉塔算子仍未进入成本路径，长上下文成本会偏离。
+- **Qwen 权重与算子边界**：Qwen3.5/Qwen4 的 GDN 投影、conv、门控、QK norm、MTP、视觉塔与 Qwen4 hyper/PLE/indexer 权重均已计入容量；但线性注意力、indexer 稀疏注意力、视觉编码与 MTP 投机解码算子仍为代理。Qwen4 n-gram 表默认按 Host offload 只计入 `hostWeightBytes`，Host 容量/带宽未建模。
 - **未实现算子**：Qwen4 线性注意力是 conv/gate/scan 代理；真正的 KDA/GDN 迭代未接入。投机解码按 `draftSteps × 接受率` 线性加速，KV 卸载按 host 带宽代理计，二者都不是实测校准。
 - **回放范围**：按单副本模拟，DP 副本按独立队列线性扩展；PD 多实例只进卡数口径，未并行模拟共享链路。
 - **首 token 口径**：`runtime.firstToken` 显式记录；P-first 与 D-first 的 TTFT/ITL/工作量不同。

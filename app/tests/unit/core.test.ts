@@ -3,6 +3,7 @@ import smoke from "../fixtures/smoke.json";
 import { canonicalJson, sha256Hex } from "../../src/schema/hash";
 import { parseScene } from "../../src/schema/scene";
 import { estimateCandidate, solveMaxBatchForTpot } from "../../src/core/engine";
+import { buildOpGraphIr } from "../../src/core/graph";
 import { estimateMemory } from "../../src/core/schedule/memory";
 import { buildPlacement } from "../../src/core/placement/ranks";
 import { resolvePrecision, storageBytes } from "../../src/core/ir/shapes";
@@ -168,10 +169,31 @@ describe("smoke scene", () => {
     expect(candidate.decodeCbu).not.toBeNull();
     expect(candidate.decodeComputeIntensity).not.toBeNull();
     expect(candidate.decodeFlopsPerCapacity).not.toBeNull();
+    expect(candidate.decodeFlopsPerCapacityS).not.toBeNull();
     expect(candidate.decodeBandwidthPerCapacity).not.toBeNull();
+    expect(candidate.decodeBandwidthPerCapacityS).not.toBeNull();
     expect(candidate.decodeFlopsPerComm).not.toBeNull();
     expect(candidate.decodeFp8EquivalentFlops).not.toBeNull();
     expect(candidate.decodeFp8EquivalentFlops!).toBeGreaterThan(0);
+    expect(candidate.decodeInt8EquivalentFlops).not.toBeNull();
+    expect(candidate.systemPeakBytes).toBe(candidate.peakBytes! * candidate.cards);
+    const breakdown = candidate.decodeFlopsBreakdown!;
+    expect(breakdown).not.toBeNull();
+    expect(
+      breakdown.attention + breakdown.moe + breakdown.ffn + breakdown.head + breakdown.other,
+    ).toBeCloseTo(breakdown.total, 6);
+    expect(candidate.opCosts.some((op) => op.kind === "lm_head_allgather")).toBe(true);
+  });
+
+  it("exports a linear operator ledger as graph IR", () => {
+    const candidate = estimateCandidate({ scene, deviceId: "toy-chip-v1" });
+    const ir = buildOpGraphIr(candidate);
+    expect(ir.irVersion).toBe("1.0");
+    expect(ir.graphKind).toBe("linear-op-ledger");
+    const decodeOps = candidate.opCosts.filter((op) => op.phase === "D");
+    expect(ir.phases.D.nodes).toHaveLength(decodeOps.length);
+    expect(ir.phases.D.edges).toHaveLength(Math.max(0, decodeOps.length - 1));
+    expect(ir.phases.D.nodes[0].phase).toBe("D");
   });
 
   it("solves the maximum batch under a TPOT target", () => {

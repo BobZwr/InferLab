@@ -1,4 +1,4 @@
-import type { DeviceSpec, DType, OpCost, Phase } from "../schema/types";
+import type { DeviceSpec, DType, FlopsBreakdown, OpCost, Phase } from "../schema/types";
 import { peakFor } from "./ir/shapes";
 
 const DTYPES = new Set<DType>([
@@ -149,4 +149,62 @@ export function phaseUtilization(
     computeOps,
     durationS,
   };
+}
+
+function flopsCategory(kind: string): Exclude<keyof FlopsBreakdown, "total"> {
+  if (
+    kind.includes("attention") ||
+    kind === "q_proj" ||
+    kind === "kv_proj" ||
+    kind === "rope" ||
+    kind === "attn_gate" ||
+    kind === "linear_qkv" ||
+    kind === "linear_attention" ||
+    kind === "mla_q_down" ||
+    kind === "mla_q_up" ||
+    kind === "mla_kv_down"
+  ) {
+    return "attention";
+  }
+  if (
+    kind.includes("moe") ||
+    kind.startsWith("grouped_") ||
+    kind === "router" ||
+    kind === "topk" ||
+    kind.startsWith("shared_")
+  ) {
+    return "moe";
+  }
+  if (kind === "gate_up" || kind === "swiglu" || kind === "down") {
+    return "ffn";
+  }
+  if (
+    kind === "embedding" ||
+    kind === "lm_head" ||
+    kind === "sampler" ||
+    kind === "final_norm" ||
+    kind === "tokenizer"
+  ) {
+    return "head";
+  }
+  return "other";
+}
+
+/** Aggregate FLOPs by model component for one phase. */
+export function flopsBreakdown(ops: OpCost[], phase: Phase): FlopsBreakdown {
+  const totals: FlopsBreakdown = {
+    attention: 0,
+    moe: 0,
+    ffn: 0,
+    head: 0,
+    other: 0,
+    total: 0,
+  };
+  for (const op of ops) {
+    if (op.phase !== phase || op.flops <= 0) continue;
+    const category = flopsCategory(op.kind);
+    totals[category] += op.flops;
+    totals.total += op.flops;
+  }
+  return totals;
 }

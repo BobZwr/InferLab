@@ -24,7 +24,13 @@ import { resolvePrecision, averageBytesPerElement } from "./ir/shapes";
 import { buildStageOps, type StageOpsResult } from "./ir/ops";
 import { estimateMemory } from "./schedule/memory";
 import { pipelineLatency, pipelineTime } from "./schedule/timeline";
-import { phaseUtilization, workloadRatios, fp8EquivalentFlops } from "./metrics";
+import {
+  phaseUtilization,
+  workloadRatios,
+  fp8EquivalentFlops,
+  equivalentFlops,
+  flopsBreakdown,
+} from "./metrics";
 
 export interface EstimateOptions {
   scene: Scene;
@@ -124,6 +130,7 @@ function failedCandidate(
     cards: plan.usedCards,
     status: statusForCode(why.code),
     peakBytes: null,
+    systemPeakBytes: null,
     peakBreakdown: null,
     ttftS: null,
     serviceTtftS: null,
@@ -148,9 +155,13 @@ function failedCandidate(
     decodeCbu: null,
     decodeComputeIntensity: null,
     decodeFlopsPerCapacity: null,
+    decodeFlopsPerCapacityS: null,
     decodeBandwidthPerCapacity: null,
+    decodeBandwidthPerCapacityS: null,
     decodeFlopsPerComm: null,
     decodeFp8EquivalentFlops: null,
+    decodeInt8EquivalentFlops: null,
+    decodeFlopsBreakdown: null,
     utilization: null,
     queueStable: false,
     bottleneck: null,
@@ -203,10 +214,13 @@ export function kvPerRequestBytes(placement: Placement, tokens: number): number 
     { length: model.numLayers },
     (_, index) => attentionKindAt(model, index),
   ).filter((kind) => kind === "linear").length;
-  const fullLayers = Math.max(0, model.numLayers - linearLayers);
+  const fullLayers = Math.max(0, model.numLayers - linearLayers) + Math.max(0, model.mtpLayers ?? 0);
+  const kvOverride = model.kvBytesPerToken?.[placement.precision.kv.storage];
   const kvBytes =
-    (tokens * dim * averageBytesPerElement(placement.precision.kv.storage) * fullLayers) /
-    Math.max(1, p.dcp);
+    kvOverride !== undefined
+      ? (tokens * kvOverride) / Math.max(1, p.dcp)
+      : (tokens * dim * averageBytesPerElement(placement.precision.kv.storage) * fullLayers) /
+        Math.max(1, p.dcp);
   const linearCfg = model.linearAttention;
   const stateBytes = linearCfg
     ? linearLayers *
@@ -476,17 +490,23 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
     const decodeOps = dResults.flatMap((result) => result.ops);
     const decodeRatios = workloadRatios(allOps, "D", peakBreakdown.totalBytes);
     const decodeFp8Eq = fp8EquivalentFlops(decodeOps);
+    const decodeInt8Eq = equivalentFlops(decodeOps, "INT8");
+    const decodeFlopsByComponent = flopsBreakdown(decodeOps, "D");
     const bottleneck = dominantBound(boundTotals(allOps));
     const reasons: Reason[] = [];
     let status: Status = "OK";
-    if (peakBreakdown.totalBytes > device.memoryBytes) {
+    if (peakBreakdown.residentBytes > device.memoryBytes) {
       status = "OOM";
       reasons.push(
         reason(
           ErrorCodes.oom,
-          "memory.peakBytes",
-          `峰值 ${peakBreakdown.totalBytes} B 超过 ${device.memoryBytes} B，差额 ${peakBreakdown.totalBytes - device.memoryBytes} B`,
+          "memory.residentBytes",
+          `常驻 ${peakBreakdown.residentBytes} B（权重+KV+线性状态）超过 ${device.memoryBytes} B，差额 ${peakBreakdown.residentBytes - device.memoryBytes} B`,
         ),
+      );
+    } else if (peakBreakdown.totalBytes > device.memoryBytes) {
+      warnings.push(
+        `常驻权重+KV ${peakBreakdown.residentBytes} B 在容量内；含运行缓冲峰值 ${peakBreakdown.totalBytes} B 超过 ${device.memoryBytes} B（保守估计，可能通过缓冲复用降低）。`,
       );
     }
     if (!queueStable) {
@@ -551,6 +571,7 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
       cards: plan.usedCards,
       status,
       peakBytes: peakBreakdown.totalBytes,
+      systemPeakBytes: peakBreakdown.totalBytes * plan.usedCards,
       peakBreakdown,
       ttftS,
       serviceTtftS,
@@ -567,17 +588,27 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
       decodeBatchS: decodePipelineS,
       prefillMfu: prefillUtil.mfu,
       prefillMbu: prefillUtil.mbu,
-      prefillMcu: device.memoryBytes > 0 ? memoryP.totalBytes / device.memoryBytes : null,
+      prefillMcu: device.memoryBytes > 0 ? memoryP.residentBytes / device.memoryBytes : null,
       prefillCbu: prefillUtil.cbu,
       decodeMfu: decodeUtil.mfu,
       decodeMbu: decodeUtil.mbu,
-      decodeMcu: device.memoryBytes > 0 ? memoryD.totalBytes / device.memoryBytes : null,
+      decodeMcu: device.memoryBytes > 0 ? memoryD.residentBytes / device.memoryBytes : null,
       decodeCbu: decodeUtil.cbu,
       decodeComputeIntensity: decodeRatios.computeIntensity,
       decodeFlopsPerCapacity: decodeRatios.flopsPerCapacity,
+      decodeFlopsPerCapacityS:
+        tpotS !== null && tpotS > 0 && decodeRatios.flopsPerCapacity !== null
+          ? decodeRatios.flopsPerCapacity / tpotS
+          : null,
       decodeBandwidthPerCapacity: decodeRatios.bandwidthPerCapacity,
+      decodeBandwidthPerCapacityS:
+        tpotS !== null && tpotS > 0 && decodeRatios.bandwidthPerCapacity !== null
+          ? decodeRatios.bandwidthPerCapacity / tpotS
+          : null,
       decodeFlopsPerComm: decodeRatios.flopsPerComm,
       decodeFp8EquivalentFlops: decodeFp8Eq,
+      decodeInt8EquivalentFlops: decodeInt8Eq,
+      decodeFlopsBreakdown: decodeFlopsByComponent,
       utilization: queueStable ? rho : null,
       queueStable,
       bottleneck,

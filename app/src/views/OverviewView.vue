@@ -274,10 +274,22 @@ const kpis = computed(() => {
       value: candidate.peakBytes === null ? "—" : fmtBytes(candidate.peakBytes),
       unit: "",
       foot: candidate.peakBreakdown
-        ? `权重 ${fmtBytes(candidate.peakBreakdown.weightsBytes)} · KV ${fmtBytes(candidate.peakBreakdown.kvBytes)} · ${candidate.peakBreakdown.peakPhase}`
+        ? `权重 ${fmtBytes(candidate.peakBreakdown.weightsBytes)}${candidate.peakBreakdown.hostWeightBytes > 0 ? ` + Host 表 ${fmtBytes(candidate.peakBreakdown.hostWeightBytes)}` : ""} · KV ${fmtBytes(candidate.peakBreakdown.kvBytes)} · ${candidate.peakBreakdown.peakPhase}`
         : "—",
-      tag: candidate.status === "OOM" ? "OOM" : "可容纳",
-      tone: candidate.status === "OOM" ? "bad" : "ok",
+      tag:
+        candidate.status === "OOM"
+          ? "OOM"
+          : candidate.peakBreakdown &&
+              candidate.peakBreakdown.totalBytes > candidate.peakBreakdown.capacityBytes
+            ? "运行缓冲超限"
+            : "可容纳",
+      tone:
+        candidate.status === "OOM"
+          ? "bad"
+          : candidate.peakBreakdown &&
+              candidate.peakBreakdown.totalBytes > candidate.peakBreakdown.capacityBytes
+            ? "warn"
+            : "ok",
     },
     {
       label: "MFU / MBU · P",
@@ -291,6 +303,13 @@ const kpis = computed(() => {
       tone: "ok",
     },
   ];
+});
+
+const decodeFlopsMix = computed(() => {
+  const breakdown = selected.value?.decodeFlopsBreakdown;
+  if (!breakdown || breakdown.total <= 0) return "";
+  const pct = (value: number) => `${((value / breakdown.total) * 100).toFixed(0)}%`;
+  return `Attention ${pct(breakdown.attention)} · MoE ${pct(breakdown.moe)} · FFN ${pct(breakdown.ffn)} · Head ${pct(breakdown.head)} · Other ${pct(breakdown.other)}`;
 });
 
 const topologyRanks = computed(() => {
@@ -589,10 +608,13 @@ function runScan(): void {
             <dt>并行</dt><dd>TP{{ selected.plan.parallel.tp }} / PP{{ selected.plan.parallel.pp }} / DP{{ selected.plan.parallel.dp }} / PCP{{ selected.plan.parallel.pcp }} / DCP{{ selected.plan.parallel.dcp }} / EP{{ selected.plan.parallel.ep }}</dd>
             <dt>Batch</dt><dd>{{ selected.plan.batchPerReplica }}</dd>
             <dt>实占卡</dt><dd>{{ selected.cards }}</dd>
+            <dt>系统显存</dt><dd>{{ fmtBytes(selected.systemPeakBytes) }}（单卡峰值 {{ fmtBytes(selected.peakBytes) }} × {{ selected.cards }}）</dd>
             <dt>利用率 P</dt><dd>MFU {{ fmtPct(selected.prefillMfu) }} · MBU {{ fmtPct(selected.prefillMbu) }} · MCU {{ fmtPct(selected.prefillMcu) }} · CBU {{ fmtPct(selected.prefillCbu) }}</dd>
             <dt>利用率 D</dt><dd>MFU {{ fmtPct(selected.decodeMfu) }} · MBU {{ fmtPct(selected.decodeMbu) }} · MCU {{ fmtPct(selected.decodeMcu) }} · CBU {{ fmtPct(selected.decodeCbu) }}</dd>
-            <dt>Decode 比值</dt><dd>强度 {{ fmtNumber(selected.decodeComputeIntensity, 2) }} FLOP/B · FLOPS/容量 {{ fmtNumber(selected.decodeFlopsPerCapacity, 2) }} · BW/容量 {{ fmtNumber(selected.decodeBandwidthPerCapacity, 3) }} · FLOPS/通信 {{ fmtNumber(selected.decodeFlopsPerComm, 2) }}</dd>
+            <dt>Decode 比值</dt><dd>强度 {{ fmtNumber(selected.decodeComputeIntensity, 2) }} FLOP/B · FLOPS/容量 {{ fmtNumber(selected.decodeFlopsPerCapacity, 2) }} ({{ fmtNumber(selected.decodeFlopsPerCapacityS, 2) }}/s) · BW/容量 {{ fmtNumber(selected.decodeBandwidthPerCapacity, 3) }} ({{ fmtNumber(selected.decodeBandwidthPerCapacityS, 3) }}/s) · FLOPS/通信 {{ fmtNumber(selected.decodeFlopsPerComm, 2) }}</dd>
+            <dt>FLOPs 构成</dt><dd>{{ decodeFlopsMix || "—" }}</dd>
             <dt>FP8 等效</dt><dd>{{ selected.decodeFp8EquivalentFlops === null ? "—" : `${fmtNumber(selected.decodeFp8EquivalentFlops / 1e9, 2)} GFLOP/step` }}</dd>
+            <dt>INT8 等效</dt><dd>{{ selected.decodeInt8EquivalentFlops === null ? "—" : `${fmtNumber(selected.decodeInt8EquivalentFlops / 1e9, 2)} GFLOP/step` }}</dd>
             <dt>场景哈希</dt><dd class="mono">{{ selected.sceneHash.slice(0, 16) }}</dd>
             <dt>候选 ID</dt><dd class="mono">{{ selected.id }}</dd>
           </dl>

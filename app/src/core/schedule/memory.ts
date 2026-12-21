@@ -1,4 +1,4 @@
-import type { MemoryBreakdown, MemoryTensor, Phase } from "../../schema/types";
+import type { MemoryBreakdown, MemoryTensor, ModelSpec, Phase, PleSpec } from "../../schema/types";
 import { averageBytesPerElement, storageBytes } from "../ir/shapes";
 import { attentionKindAt, layerKindAt } from "../ir/compile";
 import type { Placement } from "../placement/ranks";
@@ -24,6 +24,141 @@ interface Interval {
   bytes: number;
   born: number;
   lastUse: number;
+}
+
+function isPrime(value: number): boolean {
+  if (value < 2) return false;
+  if (value % 2 === 0) return value === 2;
+  for (let divisor = 3; divisor * divisor <= value; divisor += 2) {
+    if (value % divisor === 0) return false;
+  }
+  return true;
+}
+
+function nthPrimeAfter(start: number, count: number): number {
+  let prime = start;
+  for (let found = 0; found < count; found++) {
+    prime += 1;
+    while (!isPrime(prime)) prime += 1;
+  }
+  return prime;
+}
+
+const ngramRowCache = new Map<string, number>();
+
+function pleNgramRows(ple: PleSpec): number {
+  if (ple.ngramRows && ple.ngramRows > 0) return ple.ngramRows;
+  if (ple.ngramHeads <= 0 || ple.ngramVocabBase <= 0) return 0;
+  const key = `${ple.ngramHeads}:${ple.ngramVocabBase}:${ple.ngramVocabDivisibleBy}`;
+  const cached = ngramRowCache.get(key);
+  if (cached !== undefined) return cached;
+  let total = 0;
+  for (let head = 1; head <= ple.ngramHeads; head++) {
+    total += nthPrimeAfter(ple.ngramVocabBase - 1, head);
+  }
+  const divisor = Math.max(1, ple.ngramVocabDivisibleBy);
+  const padded = Math.ceil(total / divisor) * divisor;
+  ngramRowCache.set(key, padded);
+  return padded;
+}
+
+/** Exact Qwen3.5/Qwen4 ViT + PatchMerger parameter bytes (BF16). */
+function visionWeightBytes(model: ModelSpec): number {
+  const vision = model.vision;
+  if (!vision || vision.layers <= 0 || vision.hidden <= 0) return 0;
+  const vd = vision.hidden;
+  const vi = vision.intermediate;
+  const patch = Math.max(1, vision.patchSize);
+  const temporal = Math.max(1, vision.temporalPatchSize ?? 2);
+  const channels = Math.max(1, vision.inChannels ?? 3);
+  const positions = Math.max(0, vision.numPositionEmbeddings ?? 2304);
+  const merge = Math.max(1, vision.downsampleRatio ?? 2);
+  const patchEmbed = vd * channels * temporal * patch * patch + vd;
+  const posEmbed = positions * vd;
+  const block =
+    vd * 3 * vd +
+    3 * vd +
+    vd * vd +
+    vd +
+    vd * vi +
+    vi +
+    vi * vd +
+    vd +
+    4 * vd;
+  const mergeDim = vd * merge * merge;
+  const merger = 2 * vd + mergeDim * mergeDim + mergeDim + mergeDim * model.hidden + model.hidden;
+  return (patchEmbed + posEmbed + vision.layers * block + merger) * 2;
+}
+
+function hyperLayerElements(model: ModelSpec, tp: number): number {
+  const hc = model.hyperConnection;
+  if (!hc || hc.count <= 0) return 0;
+  const hcHidden = hc.count * model.hidden;
+  const perConnection =
+    hcHidden +
+    Math.ceil((2 * hc.lowrank * hcHidden) / Math.max(1, tp)) +
+    Math.ceil((hc.count * hcHidden) / Math.max(1, tp));
+  return 2 * perConnection;
+}
+
+function hyperMixerElements(model: ModelSpec, tp: number): number {
+  const hc = model.hyperConnection;
+  if (!hc || hc.count <= 0) return 0;
+  const hcHidden = hc.count * model.hidden;
+  return hcHidden + Math.ceil((2 * hc.lowrank * hcHidden) / Math.max(1, tp));
+}
+
+function pleLayerElements(model: ModelSpec, tp: number): number {
+  const ple = model.ple;
+  if (!ple || ple.layerIds.length === 0) return 0;
+  const keyWidth = Math.ceil(ple.keyWidth / Math.max(1, tp));
+  const valueWidth = Math.ceil(ple.valueWidth / Math.max(1, tp));
+  const ngram = ple.hostOffload
+    ? 0
+    : Math.ceil((pleNgramRows(ple) * ple.ngramDim) / Math.max(1, tp));
+  return (
+    keyWidth * model.hidden +
+    valueWidth * model.hidden +
+    keyWidth * Math.max(1, ple.convKernel) +
+    3 * ple.keyWidth +
+    ngram
+  );
+}
+
+function hostPleElements(model: ModelSpec): number {
+  const ple = model.ple;
+  if (!ple?.hostOffload) return 0;
+  return pleNgramRows(ple) * Math.max(0, ple.ngramDim);
+}
+
+function indexerElements(model: ModelSpec, tp: number): number {
+  const sparse = model.sparseAttention;
+  if (!sparse || sparse.indexerHeads <= 0 || sparse.indexerKvHeads === undefined) return 0;
+  const width = (sparse.indexerHeads + sparse.indexerKvHeads) * sparse.indexerHeadDim;
+  return model.hidden * Math.ceil(width / Math.max(1, tp)) + 2 * sparse.indexerHeadDim;
+}
+
+function ledgerFor(placement: Placement) {
+  const model = placement.model;
+  const precision = placement.precision;
+  const actual = {
+    w: precision.weight.storage,
+    a: precision.activation.storage,
+    q: precision.q.storage,
+    kv: precision.kv.storage,
+    linear: precision.linear.storage,
+    expert: precision.expert.storage,
+  };
+  const option = model.precisionOptions?.find(
+    (item) =>
+      item.precision.w === actual.w &&
+      item.precision.a === actual.a &&
+      item.precision.q === actual.q &&
+      item.precision.kv === actual.kv &&
+      item.precision.linear === actual.linear &&
+      item.precision.expert === actual.expert,
+  );
+  return option ? model.weightLedgers?.[option.id] : undefined;
 }
 
 export function estimateMemory(input: MemoryInput): MemoryBreakdown {
@@ -66,37 +201,98 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
   let linearWeightElements = 0;
   let expertWeightElements = 0;
   if (!model.tieEmbedding && isLastStage) weightElements += localVocab * model.hidden;
-  for (const layerIndex of input.stageLayers) {
-    const kind = layerKindAt(model, layerIndex);
-    weightElements += 2 * model.hidden;
-    if (attentionKindAt(model, layerIndex) === "linear" && linearCfg) {
-      linearWeightElements += model.hidden * linearQkvWidth + linearOutDim * model.hidden;
-    } else if (model.attention === "MLA" && mla) {
-      qWeightElements += model.hidden * mla.qLoraRank + mla.qLoraRank * localQ * dq;
-      weightElements +=
-        model.hidden * (mla.kvLoraRank + mla.ropeDim) + localQ * dq * model.hidden;
-    } else {
-      qWeightElements += model.hidden * (model.qGate ? 2 : 1) * localQ * dq;
-      weightElements +=
-        model.hidden * 2 * localKv * dq + localQ * dq * model.hidden;
-    }
+
+  const addFullAttentionWeights = () => {
+    qWeightElements += model.hidden * (model.qGate ? 2 : 1) * localQ * dq;
+    weightElements += model.hidden * 2 * localKv * dq + localQ * dq * model.hidden;
+    if (model.qkNorm) weightElements += 2 * dq;
+    weightElements += indexerElements(model, p.tp);
+  };
+  const addMlaAttentionWeights = () => {
+    if (!mla) return;
+    qWeightElements += model.hidden * mla.qLoraRank + mla.qLoraRank * localQ * dq;
+    weightElements += model.hidden * (mla.kvLoraRank + mla.ropeDim) + localQ * dq * model.hidden;
+  };
+  const addLinearAttentionWeights = () => {
+    if (!linearCfg) return;
+    const localKeyDim = localLinearKeyHeads * linearCfg.keyHeadDim;
+    const localValueDim = localLinearValueHeads * linearCfg.valueHeadDim;
+    const qkvWidth = 2 * localKeyDim + localValueDim;
+    const zWidth = localValueDim;
+    const aWidth = localLinearValueHeads;
+    const convKernel = Math.max(1, linearCfg.convKernel);
+    linearWeightElements +=
+      model.hidden * (qkvWidth + zWidth + 2 * aWidth) +
+      qkvWidth * convKernel +
+      2 * aWidth +
+      localValueDim * model.hidden;
+    // RMSNormGated is shared per head on head_v_dim and replicated across TP.
+    weightElements += linearCfg.valueHeadDim;
+  };
+  const addMlpWeights = (kind: "dense" | "moe") => {
     if (kind === "moe" && model.ffn === "moe") {
       weightElements += model.hidden * model.experts;
-      expertWeightElements += placement.maxLocalExperts * 3 * model.hidden * model.moeIntermediate;
       if (model.sharedExperts > 0) {
+        weightElements += model.hidden;
         weightElements += 3 * model.hidden * sharedI * model.sharedExperts;
       }
+      expertWeightElements += placement.maxLocalExperts * 3 * model.hidden * model.moeIntermediate;
     } else {
       weightElements += 3 * model.hidden * localI;
     }
+  };
+
+  const hasHyper = Boolean(model.hyperConnection);
+  for (const layerIndex of input.stageLayers) {
+    const kind = layerKindAt(model, layerIndex);
+    if (hasHyper) weightElements += hyperLayerElements(model, p.tp);
+    else weightElements += 2 * model.hidden;
+    if (model.engram) {
+      const engramIndex = model.engram.layerIds.indexOf(layerIndex);
+      if (engramIndex >= 0) {
+        const rows = model.engram.numEmbeddings[engramIndex] ?? 0;
+        weightElements += (rows * model.engram.headDim) / Math.max(1, p.ep);
+      }
+    }
+    if (model.ple?.layerIds.includes(layerIndex)) {
+      weightElements += pleLayerElements(model, p.tp);
+    }
+    if (attentionKindAt(model, layerIndex) === "linear" && linearCfg) {
+      addLinearAttentionWeights();
+    } else if (model.attention === "MLA" && mla) {
+      addMlaAttentionWeights();
+    } else {
+      addFullAttentionWeights();
+    }
+    addMlpWeights(kind);
   }
-  if (isLastStage) weightElements += model.hidden;
+  if (isLastStage) {
+    if (hasHyper) weightElements += hyperMixerElements(model, p.tp);
+    else weightElements += model.hidden;
+    const mtpCount = Math.max(0, model.mtpLayers ?? 0);
+    const hc = model.hyperConnection;
+    for (let mtp = 0; mtp < mtpCount; mtp++) {
+      if (hasHyper && hc) {
+        weightElements += 2 * model.hidden * model.hidden;
+        weightElements += model.hidden + hc.count * model.hidden;
+        weightElements += hyperMixerElements(model, p.tp);
+        weightElements += hyperLayerElements(model, p.tp);
+      } else {
+        weightElements += 2 * model.hidden * model.hidden + 3 * model.hidden;
+        weightElements += 2 * model.hidden;
+      }
+      if (model.attention === "MLA" && mla) addMlaAttentionWeights();
+      else addFullAttentionWeights();
+      addMlpWeights(model.ffn === "moe" ? "moe" : "dense");
+    }
+  }
 
   const kvDivisor = Math.max(1, p.dcp * (phase === "P" ? p.pcp : 1));
   const kvDim =
     model.attention === "MLA" && mla ? mla.kvLoraRank + mla.ropeDim : localKv * (dq + dv);
+  const mtpKvLayers = isLastStage ? Math.max(0, model.mtpLayers ?? 0) : 0;
   const kvElements =
-    (input.batch * input.residentTokens * fullLayerCount * kvDim) / kvDivisor;
+    (input.batch * input.residentTokens * (fullLayerCount + mtpKvLayers) * kvDim) / kvDivisor;
   const linearStateElements =
     input.batch *
     linearLayerCount *
@@ -104,12 +300,28 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
     (linearCfg?.keyHeadDim ?? 0) *
     (linearCfg?.valueHeadDim ?? 0);
 
-  const weightBytesTotal =
+  const genericWeightBytesTotal =
     storageBytes(weightElements, weightBytes) +
     storageBytes(qWeightElements, qStorage) +
     storageBytes(linearWeightElements, linearStorage) +
     storageBytes(expertWeightElements, expertStorage);
-  const kvBytesTotal = storageBytes(kvElements, kvStorage);
+  const ledger = stageCount === 1 ? ledgerFor(placement) : undefined;
+  const visionBytes = !ledger && isFirstStage ? visionWeightBytes(model) : 0;
+  const kvFactor = Math.max(1, Math.min(p.tp, Math.max(1, model.kvHeads)));
+  const weightBytesTotal = ledger
+    ? ledger.replicatedBytes +
+      Math.ceil(ledger.tpShardedBytes / Math.max(1, p.tp)) +
+      Math.ceil((ledger.kvShardedBytes ?? 0) / kvFactor) +
+      Math.ceil(ledger.distributedBytes / Math.max(1, p.ep))
+    : genericWeightBytesTotal + visionBytes;
+  const hostWeightBytes = ledger
+    ? (ledger.hostBytes ?? 0)
+    : storageBytes(hostPleElements(model), weightBytes);
+  const kvOverride = model.kvBytesPerToken?.[kvStorage];
+  const kvBytesTotal =
+    kvOverride !== undefined
+      ? (input.batch * input.residentTokens * kvOverride) / kvDivisor
+      : storageBytes(kvElements, kvStorage);
   const linearStateBytesTotal = linearStateElements * 4;
   const tokens = Math.max(0, input.tokensForOps);
   const actBytesPerElement = averageBytesPerElement(actStorage);
@@ -232,8 +444,10 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
   const kindBytes = (kind: string) => Math.max(0, peakKinds.get(kind) ?? 0);
   return {
     totalBytes: peak,
+    residentBytes: weightBytesTotal + kvBytesTotal + linearStateBytesTotal,
     capacityBytes: placement.device.memoryBytes,
     weightsBytes: kindBytes("weights"),
+    hostWeightBytes,
     kvBytes: kindBytes("kv"),
     linearStateBytes: kindBytes("linear"),
     activeBytes: kindBytes("active"),

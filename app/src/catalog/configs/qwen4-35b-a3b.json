@@ -133,9 +133,59 @@
     }
   ],
   "notes": [
-    "官方 ModelScope config.json（text_config）已核对；Qwen4-35B-A3B，总参 35B / 激活 3B 级。",
-    "混合注意力：30 层 linear_attention + 10 层 full_attention（每 4 层一次 full）；线性层按 conv/gate/scan 代理，full 层按 GQA。",
-    "MTP/ngram/PLE/视觉塔与原生多模态路径未实现；状态 partial，不当作精确性能承诺。"
+    "官方 ModelScope config.json（text_config）已核对；Qwen4-35B-A3B，40 层，256 专家 top-8 + 1 共享专家；base 35B + 20B n-gram embedding + 1 层 MTP。",
+    "混合注意力：30 层 linear_attention + 10 层 indexed full_attention（每 4 层一次 full）；full 层含 qGate 与 indexer，线性层按 conv/gate/scan 代理。",
+    "权重按官方 checkpoint 张量头核对：56,823,261,843 参数 / 113.65 GB；含 n-gram 表 20.480B、MTP 0.859B、视觉塔 0.447B、hyper-connection 0.356B、PLE 0.021B、indexer 0.014B。",
+    "PLE 的 n-gram embedding 表（20.48B 参数 / 40.96 GB）按官方 CPU offload 口径计入 hostWeightBytes，不计入加速器常驻权重；其余权重按精确 checkpoint 账本计。",
+    "MTP 权重与额外 indexed-attention KV 已计入容量；indexer/稀疏注意力与 MTP 投机解码算子成本尚未精确接入，状态 partial。"
   ],
-  "maxContext": 1048576
+  "maxContext": 1048576,
+  "vision": {
+    "layers": 27,
+    "hidden": 1152,
+    "heads": 16,
+    "intermediate": 4304,
+    "patchSize": 16,
+    "downsampleRatio": 2,
+    "inChannels": 3,
+    "temporalPatchSize": 2,
+    "numPositionEmbeddings": 2304
+  },
+  "qkNorm": true,
+  "mtpLayers": 1,
+  "weightLedgers": {
+    "official-bf16": {
+      "totalBytes": 113646523896,
+      "replicatedBytes": 937752312,
+      "tpShardedBytes": 5666594560,
+      "kvShardedBytes": 46137344,
+      "distributedBytes": 66035122176,
+      "hostBytes": 40960917504
+    }
+  },
+  "qGate": true,
+  "hyperConnection": {
+    "count": 4,
+    "lowrank": 256
+  },
+  "ple": {
+    "layerIds": [
+      2
+    ],
+    "convKernel": 4,
+    "keyWidth": 8192,
+    "valueWidth": 2048,
+    "ngramHeads": 16,
+    "ngramVocabBase": 10000000,
+    "ngramVocabDivisibleBy": 512,
+    "ngramDim": 128,
+    "hostOffload": true
+  },
+  "sparseAttention": {
+    "indexerHeads": 4,
+    "indexerHeadDim": 128,
+    "topK": 2048,
+    "compressRatios": [],
+    "indexerKvHeads": 1
+  }
 }

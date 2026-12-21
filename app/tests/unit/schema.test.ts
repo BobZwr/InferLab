@@ -124,6 +124,102 @@ describe("catalog and matrix", () => {
     });
   });
 
+  it("imports Qwen4 qk norm, hyper-connection, PLE/ngram, indexer and MTP fields", () => {
+    const result = importModelConfig({
+      vision_config: {
+        num_hidden_layers: 1,
+        hidden_size: 64,
+        num_heads: 4,
+        intermediate_size: 128,
+        patch_size: 16,
+        in_channels: 3,
+        temporal_patch_size: 2,
+        num_position_embeddings: 256,
+      },
+      text_config: {
+        model_type: "qwen4_moe_text",
+        num_hidden_layers: 4,
+        hidden_size: 128,
+        num_attention_heads: 4,
+        num_key_value_heads: 2,
+        head_dim: 32,
+        intermediate_size: 256,
+        vocab_size: 2048,
+        full_attention_interval: 4,
+        linear_num_key_heads: 2,
+        linear_num_value_heads: 4,
+        linear_key_head_dim: 16,
+        linear_value_head_dim: 16,
+        linear_conv_kernel_dim: 4,
+        num_experts: 8,
+        num_experts_per_tok: 2,
+        moe_intermediate_size: 64,
+        shared_expert_intermediate_size: 64,
+        output_gate_type: "sigmoid",
+        hc_count: 4,
+        hc_lowrank: 16,
+        ple_layer_ids: [2],
+        ple_conv_kernel_size: 4,
+        ple_embed_dim: 32,
+        ngram_size: 3,
+        heads_per_ngram: 2,
+        ngram_vocab_size_base: 100,
+        make_ngram_vocab_size_divisible_by: 8,
+        indexer_n_heads: 2,
+        indexer_kv_heads: 1,
+        indexer_head_dim: 16,
+        indexer_budget: 128,
+        indexer_compress_ratio: 4,
+        mtp: { num_hidden_layers: 1 },
+      },
+    });
+    expect(result.model.qGate).toBe(true);
+    expect(result.model.qkNorm).toBe(true);
+    expect(result.model.hyperConnection).toEqual({ count: 4, lowrank: 16 });
+    expect(result.model.ple).toMatchObject({
+      layerIds: [1],
+      convKernel: 4,
+      keyWidth: 512,
+      valueWidth: 32,
+      ngramHeads: 4,
+      ngramVocabDivisibleBy: 8,
+      ngramDim: 8,
+      hostOffload: true,
+    });
+    expect(result.model.sparseAttention).toMatchObject({
+      indexerHeads: 2,
+      indexerKvHeads: 1,
+      indexerHeadDim: 16,
+      topK: 128,
+    });
+    expect(result.model.mtpLayers).toBe(1);
+    expect(result.model.vision).toMatchObject({
+      inChannels: 3,
+      temporalPatchSize: 2,
+      numPositionEmbeddings: 256,
+    });
+    expect(result.model.notes.some((note) => note.includes("PLE/ngram"))).toBe(true);
+  });
+
+  it("imports nested VLM language configs", () => {
+    const result = importModelConfig({
+      vision_config: { num_hidden_layers: 1, hidden_size: 64, num_heads: 4, intermediate_size: 128, patch_size: 14 },
+      language_config: {
+        num_hidden_layers: 2,
+        hidden_size: 256,
+        num_attention_heads: 8,
+        num_key_value_heads: 2,
+        head_dim: 32,
+        intermediate_size: 512,
+        vocab_size: 2048,
+      },
+    });
+    expect(result.model.numLayers).toBe(2);
+    expect(result.model.hidden).toBe(256);
+    expect(result.model.vision?.layers).toBe(1);
+    expect(result.warnings.some((warning) => warning.includes("language_config"))).toBe(true);
+  });
+
   it("registers and removes imported custom models", () => {
     const result = importModelConfig({
       text_config: {

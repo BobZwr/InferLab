@@ -174,8 +174,30 @@
     "hidden": 1024,
     "heads": 16,
     "intermediate": 2816,
-    "patchSize": 14
+    "patchSize": 14,
+    "downsampleRatio": 3
   },
   "mtpLayers": 3,
-  "maxContext": 1048576
+  "maxContext": 1048576,
+  "kvBytesPerToken": {
+    "FP4": 890,
+    "FP8": 890,
+    "BF16": 2885,
+    "FP16": 2885,
+    "INT8": 2885
+  },
+  "weightLedgers": {
+    "official-fp8-fp4": {
+      "totalBytes": 510286023000,
+      "distributedBytes": 498755308560,
+      "tpShardedBytes": 5897216000,
+      "replicatedBytes": 5633498440
+    },
+    "w8a8-int8": {
+      "totalBytes": 797413430664,
+      "distributedBytes": 779587185216,
+      "tpShardedBytes": 11788091392,
+      "replicatedBytes": 6038154056
+    }
+  }
 }

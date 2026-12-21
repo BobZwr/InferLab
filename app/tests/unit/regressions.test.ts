@@ -95,8 +95,8 @@ describe("parallel layout is honored", () => {
         stageIndex,
         stageCount: placement.layersPerStage.length,
       });
-    expect(memory(0).weightsBytes).toBeGreaterThan(memory(1).weightsBytes);
-    expect(memory(3).weightsBytes).toBeGreaterThan(memory(1).weightsBytes);
+    expect(memory(0).weightsBytes).toBeGreaterThan(memory(2).weightsBytes);
+    expect(memory(3).weightsBytes).toBeGreaterThan(memory(2).weightsBytes);
   }, 30_000);
 });
 
