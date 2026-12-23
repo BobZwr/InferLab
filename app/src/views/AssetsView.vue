@@ -336,7 +336,7 @@ async function importBundle(event: Event): Promise<void> {
     <div class="card" style="margin-bottom: 16px">
       <div class="card-head">
         <div><h2>预置场景</h2><div class="sub">只使用模型 config 声明的精度方案</div></div>
-        <span class="tag warn">V4.1 高级路径代理</span>
+        <span class="tag warn">V4.1 精确成本路径（partial）</span>
       </div>
       <div class="chips">
         <button v-for="preset in SCENARIO_PRESETS" :key="preset.id" class="chip" @click="usePreset(preset.id)">
@@ -344,7 +344,7 @@ async function importBundle(event: Event): Promise<void> {
         </button>
       </div>
       <div class="sub" style="margin-top: 8px">
-        TP8 / DP4 / EP32，32 卡容量基线（arrival=0）；Engram 按 Host DDR proxy 计，DSA/CSA indexer、hc_mult、视觉塔尚未进入主账。
+        TP8 / DP4 / EP32，32 卡容量基线（arrival=0）；CSA2/O-LoRA/HC/Engram/DSpark 与 KV 细分已进入主账；视觉塔权重在账本内但视觉编码算子未进入 decode 成本。
       </div>
     </div>
 

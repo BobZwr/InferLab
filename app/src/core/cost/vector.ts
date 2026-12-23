@@ -54,6 +54,8 @@ export function vectorCost(ctx: CostContext, params: VectorParams): OpCost {
       elements,
       instructions: params.instructions,
       compulsoryBytes: compulsory,
+      readBytes: Math.max(0, params.readBytes),
+      writeBytes: Math.max(0, params.writeBytes),
       reuseBytes: reuse,
       hitRatio: hit,
       workingSetBytes: workingSet,

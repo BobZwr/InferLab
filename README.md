@@ -60,12 +60,12 @@ InferLab 是一个可复算、离线运行的大模型推理部署估算器。�
 
 | 页面 | 主要能力 |
 |---|---|
-| 总览与帕累托 | 阶段 KPI、MFU/MBU/MCU/CBU、Workload 四比值、瓶颈构成、卡级拓扑、Prefill/Decode 双前沿、候选表、拒绝原因、状态/排序过滤 |
+| 总览与帕累托 | 阶段 KPI、MFU/MBU/MCU/CBU、Workload 四比值、内存模块 Capacity vs Read 对比图、瓶颈构成、卡级拓扑、Prefill/Decode 双前沿、候选表、拒绝原因、状态/排序过滤 |
 | 模型结构 | 真实层号与 PP stage、Input/Block/Output、Norm/QKV/Attention/MoE 节点、融合机会、点击跳算子账 |
-| 算子分析 | P/D 切换、shape、循环、执行单元、FLOPs、HBM/L2、强度、MFU/MBU、算力/带宽利用率、代入式、Batch-ITL 曲线、算子账 Graph IR 导出 |
+| 算子分析 | P/D 切换、shape、循环、执行单元、FLOPs、HBM/L2、强度、MFU/MBU、算力/带宽利用率、代入式、Batch-ITL 曲线、依赖 DAG Graph IR 导出 |
 | 并行策略 | TP/PP/DP/PCP/DCP/EP 着色、域边框、通信组、Q 头/专家放置、TP AllReduce、EP Dispatch/Combine、LM Head logits AllGather、PP stage 与显存 |
 | PD 分离 | 预算、P/D 设备、预算步长、首 token、到达率、KV 链路、容量曲线、配比明细、最多 5 组方案 |
-| 敏感性 | 硬件 compute/vector/HBM/L2/容量/通信倍率、序列长度、EP、Batch、精度、EPLB；扫描点带 MFU/MBU/MCU/CBU 与瓶颈；Batch 页签支持按 TPOT 反解最大 batch |
+| 敏感性 | 硬件 compute/vector/HBM/L2/容量/通信倍率、序列长度、EP、Batch、精度、投机 Pareto、EPLB；扫描点带 MFU/MBU/MCU/CBU 与瓶颈；Batch 页签支持按 TPOT 反解最大 batch |
 | 端到端 SLO | 复用已选配置扫描长度，TTFT/ITL/E2E 曲线、SLO 门限、逐长度表 |
 | 实测对比 | JSON/CSV 实测导入、同形状误差/达成率、67×7 精度矩阵、独立设备选择 |
 | 真实数据集 | JSON/JSONL/CSV/AgentX 导入、坏行隔离、合成流量种子、事件回放、分位数、尾请求 |
@@ -100,6 +100,16 @@ MoE 的活跃专家读取按 `min(experts, tokens × topK)` 饱和；每个 EP r
 - CBU 高 → 通信受限，优先看 TP/EP/PP 通信和拓扑。
 - 四项都低 → 固定开销、小 shape 或调度空洞主导。
 
+### 内存模块 Capacity vs Read
+
+总览页在显存 KPI 下方新增**模型模块级**对比图：
+
+- 每个模型模块显示两条水平条：**Capacity**（峰值时该模块占用）与 **Read / step**（decode 单步 HBM 流量）；
+- 模型模块包括：Attention、GDN / Linear、MoE / FFN、Embedding / Head、MTP / DSpark、Vision、Engram / PLE、Norm / HC / Other；
+- 另有 KV Cache（V4.1 悬停可看持久/窗口/草稿窗/Hash 构成）、Linear State（GDN/PLE conv state）与 Host 表（如 Qwen4 PLE n-gram）；
+- Capacity 来自权重账本/模块拆分（每卡按 TP/EP 分片）；Read 从 decode 算子账按同一模块归属：Attention KV 读取单独归入 KV Cache，MTP/DSpark 含自身算子与草稿 KV 读取，Host 查表归入 Host 表；
+- 支持线性/对数刻度切换；悬停显示 Capacity、Read、Read/Capacity 倍数与模块说明；运行缓冲/workspace/预留仍见上方显存 KPI。
+
 ### Workload 四比值与等效 FLOPs
 
 总览的“当前候选”卡片提供 Decode 阶段四个系统比值：
@@ -113,16 +123,16 @@ MoE 的活跃专家读取按 `min(experts, tokens × topK)` 饱和；每个 EP r
 
 同时给出 **FP8 / INT8 等效 FLOPs**：按 `FP4:FP8:BF16:FP32 = 4:2:1:0.5` 的 Tensor Core 吞吐比，把混合精度算子折算到目标精度口径。该值用于跨精度比较，不改变算子原始 FLOPs 或时延。
 
-### 算子账 Graph IR
+### 算子账 Graph IR（依赖 DAG）
 
 算子分析页可导出 `inferlab-op-graph-ir.json`：
 
 - P/D 两个 phase 分别包含 `nodes` 和 `edges`；
 - 节点带 shape、dtype、formulaId、FLOPs、HBM/L2、wire bytes、duration、assumptions；
-- 边是按算子账执行顺序串联的 `order` 边；
-- `graphKind = linear-op-ledger`，明确不是架构 DAG 或官方执行图。
+- 边为 `data` / `comm` / `control` 依赖：投影 → Attention 核心 → O 投影/AllReduce → 残差 → Norm/HC → MLP → 残差，以及 indexer、Engram、PLE、hyper-connection、MTP/DSpark 草稿层和输出头；
+- `irVersion = 2.0`，`graphKind = dependency-dag`；只连接已发射节点，保证无环，但仍是算子账推导的 DAG，不等同官方运行时 trace。
 
-### TPOT 约束反解 batch
+### TPOT 约束反解 batch 与投机 Pareto
 
 敏感性页的 Batch 页签提供“TPOT 约束反解 batch”：
 
@@ -130,6 +140,14 @@ MoE 的活跃专家读取按 `min(experts, tokens × topK)` 饱和；每个 EP r
 - 在 1→256 的 2 次幂 batch 阶梯上逐个估算；
 - 返回满足 `TPOT ≤ 目标值` 的最大 batch；
 - 结果只改变 batch，不改变场景并行，也不会自动写入场景。
+
+“投机 Pareto”页签提供投机解码扫描与约束反解：
+
+- `runtime.includeMtp` 控制是否生成 MTP/DSpark decode 算子与 MTP/DSpark KV（权重容量仍含 MTP，与 modelysis 口径一致）；
+- `draftSteps = k`、`draftAcceptance = p` 采用链式接受 `E = 1 + p + ... + p^k`；
+- 每步目标模型验证 `k+1` 个位置：GEMM 按 tile padding 修正 compute 缩放，Attention/Vector 按验证位置缩放，权重读保持一次；
+- 草稿头轮次：Qwen MTP 为 `k` 次 pass，DSpark 为 `ceil(k / blockSize)` 轮；无草稿头模型会忽略投机参数并给出 warning；
+- 扫描页输出单用户 TPS vs 每卡 TPS 的散点与 Pareto 前沿，并支持给定 TPOT 目标反解最大 batch。
 
 ## 系统架构
 
@@ -253,7 +271,14 @@ npm run build:offline
 
 入口：顶部“更多”、资产管理页“预置场景”、场景配置 → 模型与精度。
 
-V4.1-Flash 的显存已做权重与 KV 对齐：W8A8 checkpoint 按 797.413 GB 对账、官方 FP8/FP4 按 510.286 GB 对账，并按 DP-replicated / TP-sharded / EP-distributed 分区计算单卡权重（默认 TP4/DP4/EP16 下 W8A8 约 57.71 GB/卡）；KV 容量按 per-token 布局覆盖（官方 890 B/token，W8A8 Atlas A3 运行时 2,885 B/token），不再按 40 层 MLA latent 重复计。容量判定按常驻权重+KV；若含激活/通信/workspace 的运行缓冲峰值超限，会单独告警。DSA/CSA indexer、`hc_mult` 与视觉塔算子仍未进入成本路径（视觉塔权重已计入账本），当前仍按 **MLA-like + window=128** 代理，结果标记 `partial`。
+V4.1-Flash 的权重、KV 与 decode 成本已按官方架构对齐：
+
+- **权重**：W8A8 checkpoint 797.413 GB、官方 FP8/FP4 510.286 GB；按 replicated / TP-sharded / EP-distributed 分区（TP4/DP4/EP16 下 W8A8 约 57.71 GB/卡、官方 FP4 约 38.28 GB/卡）。设备缺少 FP4 时使用解析回退账本：H100/H200 等 FP8 路径约 788.872 GB（TP4/DP4/EP16 55.69 GB/卡），A100/910B 等 BF16 路径约 1,526.495 GB。
+- **KV 细分**：持久 KV（压缩 KV + 索引 K）官方 890 B/token、W8A8 A3 布局 2,885 B/token、W8A8 + `sparseKvInt8` 1,765 B/token；另计每层 128 槽窗口 ring、DSpark 窗口、Engram int64 hash state。`MemoryBreakdown` 提供 `kvPersistentBytes / kvWindowBytes / kvDraftWindowBytes / kvHashStateBytes`。
+- **Decode 算子**：40 层 CSA2（2 SWA + 4 Full + 4 Reindex + 30 Reuse，window=128、compressed top-k、indexer、compressor）、O-LoRA `wo_a/wo_b`、HC pre-linear、Engram wkv/gate（W8A8 含 QuaRot gate 反旋转）、3 阶段 DSpark（block=5、128 专家 top-3、Markov/Confidence head）；`includeMtp=false` 时剔除 DSpark 算子与窗口 KV。
+- **视觉塔**：权重已计入账本，但视觉编码算子仍未进入 decode 成本路径。
+
+容量判定按常驻权重+KV；若含激活/通信/workspace 的运行缓冲峰值超限，会单独告警。结果标记 `partial`。
 
 ### 权重口径（五个可估算模型逐一核对）
 
@@ -268,7 +293,7 @@ V4.1-Flash 的显存已做权重与 KV 对齐：W8A8 checkpoint 按 797.413 GB �
 | DeepSeek-V4.1-Flash W8A8 | 797,413,430,664 B | — | 57.71 GB（TP4/DP4/EP16） | 含 Engram 表、DSpark 草稿头、视觉塔 |
 | DeepSeek-V4.1-Flash 官方 FP8/FP4 | 510,286,023,000 B | — | — | 同上 |
 
-Qwen4 的 PLE `ngram_embedding` 表（20.48B 参数 / 40.96 GB）按官方 `_no_placement_params` / vLLM `--engram-config cpu_offload` 口径计入 `hostWeightBytes`，不计入加速器常驻权重；若需要全表驻留 GPU，容量判断需额外加上该 40.96 GB。通用权重公式在 TP1/EP1 下可逐模型重建 checkpoint 账本（忽略 F32 小参数与 I64 元数据，相对误差 < 1e-6），测试用例逐模型锁定。
+Qwen4 的 PLE `ngram_embedding` 表（20.48B 参数 / 40.96 GB）按官方 `_no_placement_params` / vLLM `--engram-config cpu_offload` 口径计入 `hostWeightBytes`，不计入加速器常驻权重；若需要全表驻留 GPU，容量判断需额外加上该 40.96 GB。DeepSeek 官方方案在无 FP4 设备上另有按解析后存储 dtype 匹配的回退账本（`weightLedgerByStorage`）。通用权重公式在 TP1/EP1 下可逐模型重建 checkpoint 账本（忽略 F32 小参数与 I64 元数据，相对误差 < 1e-6），测试用例逐模型锁定。
 
 ### Qwen3.5（dense + MoE）
 
@@ -280,11 +305,11 @@ Qwen4 的 PLE `ngram_embedding` 表（20.48B 参数 / 40.96 GB）按官方 `_no_
 | Qwen3.5-35B-A3B | MoE 256 专家 top-8 + 1 共享 | 40 | 10 full + 30 linear | 512 |
 | Qwen3.5-397B-A17B | MoE 512 专家 top-10 + 1 共享 | 60 | 15 full + 45 linear | 1024 |
 
-三者都开启 `attn_output_gate`：full 层 Q 投影按双倍宽度计入 FLOPs 和权重，并单独生成 `attn_gate` 向量算子；linear 层按 conv/gate/scan/state 代理，只有 full 层写 KV。1 层 MTP 与视觉塔的权重、以及 MTP 额外 full-attention KV 已计入容量；视觉编码算子成本与 MTP 投机解码成本尚未精确接入，状态 `partial`。
+三者都开启 `attn_output_gate`：full 层 Q 投影按双倍宽度计入 FLOPs 和权重，并单独生成 `attn_gate` 向量算子。GDN 线性层已拆出 `linear_qkv / linear_z / linear_a / linear_b / linear_conv / linear_gating / linear_attention(recurrent) / linear_norm` 算子（recurrent 按 `7·dk·dv + 2·dv`/head/token，状态与 conv state 均计入显存）；1 层 MTP 按 `includeMtp` 计入或剔除 decode 算子与 KV，视觉塔权重计入容量；视觉编码算子仍未进入 decode 成本路径，状态 `partial`。
 
 ### Qwen4-35B-A3B
 
-官方 config 为 40 层、hidden 2048、16 Q / 2 KV 头、head_dim 256、256 专家 top-8、vocab 248320。注意力是 **30 层 linear_attention + 10 层 full_attention**（每 4 层一次 full），full 层含 qGate、QK norm 与 QSA indexer；线性层按 conv/gate/scan/state 代理，只有 full 层写 KV。权重账本按 checkpoint 逐张量核对（见上表，含 n-gram/PLE、hyper-connection、indexer、MTP、视觉塔）；n-gram 表默认 Host offload，MTP 权重与 KV 已计入容量，indexer/稀疏注意力与 MTP 投机算子成本尚未精确接入，状态 `partial`。
+官方 config 为 40 层、hidden 2048、16 Q / 2 KV 头、head_dim 256、256 专家 top-8、vocab 248320。注意力是 **30 层 linear_attention + 10 层 indexed full_attention**（每 4 层一次 full），full 层含 qGate、QK norm 与 QSA indexer；线性层采用与 Qwen3.5 相同的 GDN 算子拆分，只有 full 层写 KV。权重账本按 checkpoint 逐张量核对（见上表，含 n-gram/PLE、hyper-connection、indexer、MTP、视觉塔）；算子侧已接入 indexer qk 投影/打分/top-k、压缩组上下文预算、hyper-connection 混合/注入、PLE n-gram 查表/key/value 投影/norm/gate/conv 与 MTP 层。n-gram 表默认 Host offload，MTP 权重与 KV 可随 `includeMtp` 开关切换，状态 `partial`。
 
 ## 硬件数据与校准
 
@@ -327,8 +352,8 @@ node tools/calibrate.mjs --input samples.json --output efficiency.json --version
 
 | 项 | 结果 |
 |---|---|
-| `npm test` | 86 tests passed（12 个测试文件） |
-| `npm run test:e2e` | 10 项 `file://` 冒烟通过 |
+| `npm test` | 92 tests passed（13 个测试文件） |
+| `npm run test:e2e` | 11 项 `file://` 冒烟通过 |
 | `npm run test:reference` | 12 reference checks passed |
 | `npm run typecheck` | 通过 |
 | `npm run build:offline` | 通过，单文件约 1.6 MB |
@@ -349,8 +374,12 @@ node tools/calibrate.mjs --input samples.json --output efficiency.json --version
 - PD/回放 KV 按候选并行与 P/D 设备计
 - 前沿与暴力非支配一致
 - 实测隔离、损坏输入不渲染伪零值
+- V4.1 CSA2/O-LoRA/HC/Engram/DSpark FLOPs 与权重回退账本
+- V4.1 KV 细分（持久/窗口/草稿窗/Hash）与 sparse-KV INT8 1765 B/token
+- Qwen GDN 完整算子、conv state、MTP 开关与投机 Pareto
+- Graph IR 依赖 DAG 无环性与新算子节点
 
-E2E 覆盖：全页导航、搜索因素、图表数据源切换、官方 FP8/FP4 预置与 Qwen3.5 目录、场景应用、报告/PNG/XLSX 下载、回放、PD、模型/效率/流量/实测导入。
+E2E 覆盖：全页导航、搜索因素、图表数据源切换、官方 FP8/FP4 预置与 Qwen3.5 目录、场景应用、报告/PNG/XLSX 下载、回放、PD、投机 Pareto 页签、模型/效率/流量/实测导入。
 
 ## 目录结构
 
@@ -365,8 +394,9 @@ E2E 覆盖：全页导航、搜索因素、图表数据源切换、官方 FP8/FP
 │  │  │  ├─ placement/  rank、通信组、分片
 │  │  │  ├─ cost/       GEMM、Attention、Vector、Comm
 │  │  │  ├─ schedule/   显存生命周期、流水
-│  │  │  └─ engine.ts   candidate 组装、指标、SLO
-│  │  ├─ search/        前沿、敏感性、PD、EPLB
+│  │  │  ├─ kv.ts       V4.1 KV 细分布局与 sparse-KV INT8
+│  │  │  └─ engine.ts   candidate 组装、指标、SLO、投机链式接受
+│  │  ├─ search/        前沿、敏感性、PD、EPLB、投机 Pareto
 │  │  ├─ replay/        解析、事件时钟、统计
 │  │  ├─ compare/       实测误差、67×7 矩阵
 │  │  ├─ workers/       Worker 协议、任务执行、退避
@@ -385,9 +415,10 @@ E2E 覆盖：全页导航、搜索因素、图表数据源切换、官方 FP8/FP
 ## 已知限制与路线
 
 - **效率未实测**：没有目标硬件的 per-op 日志；`assumed-v1` 只是假设档，不是校准值。
-- **V4.1 高级路径代理**：Engram Host DDR 查表已按带宽代理接入；权重账本含视觉塔，但 DSA/CSA indexer、hc_mult 与视觉塔算子仍未进入成本路径，长上下文成本会偏离。
-- **Qwen 权重与算子边界**：Qwen3.5/Qwen4 的 GDN 投影、conv、门控、QK norm、MTP、视觉塔与 Qwen4 hyper/PLE/indexer 权重均已计入容量；但线性注意力、indexer 稀疏注意力、视觉编码与 MTP 投机解码算子仍为代理。Qwen4 n-gram 表默认按 Host offload 只计入 `hostWeightBytes`，Host 容量/带宽未建模。
-- **未实现算子**：Qwen4 线性注意力是 conv/gate/scan 代理；真正的 KDA/GDN 迭代未接入。投机解码按 `draftSteps × 接受率` 线性加速，KV 卸载按 host 带宽代理计，二者都不是实测校准。
+- **视觉塔算子未接入**：五个模型的视觉塔权重均已进入权重账本，但视觉编码仅在 prefill 发生，当前仍不计入 decode 算子成本。
+- **V4.1 与 modelysis 的剩余边界**：CSA2/O-LoRA/HC/Engram/DSpark 与 KV 细分已接入；尚未实现 modelysis 的稀疏/稠密访问模式分类、DDR offload 放置求解器（容量/带宽预算与 Pareto 联动），KV 卸载仍按 `offloadTokens` host 带宽代理。
+- **Qwen 算子边界**：Qwen3.5/Qwen4 的 GDN 投影、conv、门控、recurrent、QK norm、MTP、hyper-connection、PLE/indexer 与视觉塔权重已计入；GDN/indexer 仍是解析算子而非目标设备实测 kernel，Qwen4 n-gram 表默认按 Host offload 只计入 `hostWeightBytes`，Host 容量/带宽未建模。
+- **投机解码**：已按链式接受与验证位置/草稿轮次缩放，并支持 includeMtp 开关、投机 Pareto 与 TPOT 约束反解；尚未实现 EAGLE-3 树验证、回滚与 draft 模型独立精度成本。
 - **回放范围**：按单副本模拟，DP 副本按独立队列线性扩展；PD 多实例只进卡数口径，未并行模拟共享链路。
 - **首 token 口径**：`runtime.firstToken` 显式记录；P-first 与 D-first 的 TTFT/ITL/工作量不同。
 - **共享数据源**：图表当前跟随同一份场景；“两个图各选不同模型”需要多模型并行扫描。
@@ -398,8 +429,8 @@ E2E 覆盖：全页导航、搜索因素、图表数据源切换、官方 FP8/FP
 
 1. 多模型并行扫描与同屏对比。
 2. 目标设备 per-op 校准数据接入，升级到 `measured`。
-3. V4.1 压缩注意力/DSA/Engram 的真实成本函数。
-4. 稀疏/线性算子与 EAGLE-3 树验证、draft 模型成本。
+3. 稀疏/稠密访问分类与 V4.1 DDR offload 放置求解器（容量/带宽预算、Pareto 联动）。
+4. 视觉塔 prefill 算子成本、EAGLE-3 树验证与 draft 模型独立成本。
 5. 多实例 PD 回放与共享链路争用。
 
 ## 数据来源与许可

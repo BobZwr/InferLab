@@ -2,6 +2,7 @@ import type { MemoryBreakdown, MemoryTensor, ModelSpec, Phase, PleSpec } from ".
 import { averageBytesPerElement, storageBytes } from "../ir/shapes";
 import { attentionKindAt, layerKindAt } from "../ir/compile";
 import type { Placement } from "../placement/ranks";
+import { v41KvBreakdown } from "../kv";
 
 export interface MemoryInput {
   placement: Placement;
@@ -16,6 +17,8 @@ export interface MemoryInput {
   stageIndex?: number;
   /** Number of PP stages; omit for a single-stage (legacy) estimate. */
   stageCount?: number;
+  includeMtp?: boolean;
+  sparseKvInt8?: boolean;
 }
 
 interface Interval {
@@ -158,7 +161,150 @@ function ledgerFor(placement: Placement) {
       item.precision.linear === actual.linear &&
       item.precision.expert === actual.expert,
   );
-  return option ? model.weightLedgers?.[option.id] : undefined;
+  if (option) {
+    const ledger = model.weightLedgers?.[option.id];
+    if (ledger) return ledger;
+  }
+  const signature = [actual.w, actual.a, actual.q, actual.kv, actual.linear, actual.expert].join("|");
+  return model.weightLedgerByStorage?.[signature];
+}
+
+type WeightModuleId =
+  | "embedding"
+  | "attention"
+  | "linear"
+  | "moe"
+  | "mtp"
+  | "vision"
+  | "engram"
+  | "other";
+
+interface ModuleElements {
+  w: number;
+  q: number;
+  lin: number;
+  exp: number;
+}
+
+function emptyModules(): Record<WeightModuleId, ModuleElements> {
+  return {
+    embedding: { w: 0, q: 0, lin: 0, exp: 0 },
+    attention: { w: 0, q: 0, lin: 0, exp: 0 },
+    linear: { w: 0, q: 0, lin: 0, exp: 0 },
+    moe: { w: 0, q: 0, lin: 0, exp: 0 },
+    mtp: { w: 0, q: 0, lin: 0, exp: 0 },
+    vision: { w: 0, q: 0, lin: 0, exp: 0 },
+    engram: { w: 0, q: 0, lin: 0, exp: 0 },
+    other: { w: 0, q: 0, lin: 0, exp: 0 },
+  };
+}
+
+/** Approximate per-card V4.1 module weights, normalized against the exact ledger total. */
+function v41ModuleWeights(
+  model: ModelSpec,
+  placement: Placement,
+  weightBytesTotal: number,
+): Record<string, number> {
+  const p = placement.scene.parallel;
+  const precision = placement.precision;
+  const tp = Math.max(1, p.tp);
+  const ep = Math.max(1, p.ep);
+  const hidden = model.hidden;
+  const dq = model.headDim;
+  const qLora = model.mla?.qLoraRank ?? 1280;
+  const oGroups = model.oGroups ?? 8;
+  const oLoRA = model.oLoRA ?? 1024;
+  const localVocab = Math.ceil(model.vocab / tp);
+  const isW8A8 = precision.weight.storage === "INT8";
+  const wStorage = precision.weight.storage;
+  const bf16Storage = precision.linear.storage;
+  const expertStorage = precision.expert.storage;
+  const roleBytes = (elements: number, storage: typeof wStorage) =>
+    storageBytes(elements, storage);
+
+  const embedding = roleBytes(2 * localVocab * hidden, bf16Storage);
+
+  const woParamsFull = model.qHeads * dq * oLoRA + oGroups * oLoRA * hidden;
+  const woBytes = roleBytes(
+    woParamsFull / tp,
+    isW8A8 ? bf16Storage : wStorage,
+  );
+  const replicatedAttnPerLayer = hidden * qLora + qLora * model.qHeads * dq + hidden * dq;
+  const ratios = model.sparseAttention?.compressRatios ?? [];
+  const kvSources = model.kvSourceLayers ?? [];
+  let compParams = 0;
+  for (const src of kvSources) {
+    const ratio = ratios[src] ?? 0;
+    compParams += ratio > 1 ? 2 * hidden * dq : hidden * dq;
+  }
+  const indexSources = model.indexSourceLayers ?? [];
+  const idxHeads = model.sparseAttention?.indexerHeads ?? 32;
+  const idxDim = model.sparseAttention?.indexerHeadDim ?? 128;
+  const idxParams =
+    indexSources.length * (qLora * idxHeads * idxDim + hidden * idxHeads) +
+    kvSources.length * dq * idxDim;
+  const attnParams = model.numLayers * replicatedAttnPerLayer + compParams + idxParams;
+  const attention = roleBytes(attnParams, wStorage) + woBytes;
+
+  const expertParamsMain = model.numLayers * model.experts * 3 * hidden * model.moeIntermediate;
+  const expertBytes = roleBytes(expertParamsMain / ep, expertStorage);
+  const sharedInter = model.sharedIntermediate ?? model.moeIntermediate;
+  const sharedParams = model.numLayers * 3 * hidden * sharedInter;
+  const gateParams = model.numLayers * hidden * model.experts;
+  const moe =
+    expertBytes + roleBytes(sharedParams, wStorage) + roleBytes(gateParams, bf16Storage);
+
+  let mtp = 0;
+  const dspark = model.dspark;
+  const nStages = Math.max(0, model.mtpLayers ?? 0);
+  if (dspark && nStages > 0) {
+    const mainProj = dspark.targetLayerCount * hidden * hidden;
+    const perStageAttn =
+      hidden * qLora + qLora * model.qHeads * dq + hidden * dq;
+    const perStageWo = model.qHeads * dq * oLoRA + oGroups * oLoRA * hidden;
+    const perStageExperts = dspark.experts * 3 * hidden * model.moeIntermediate;
+    const perStageShared = 3 * hidden * sharedInter;
+    const perStageGate = hidden * dspark.experts;
+    mtp += roleBytes(mainProj, isW8A8 ? bf16Storage : wStorage);
+    mtp +=
+      nStages *
+      (roleBytes(perStageAttn, wStorage) +
+        roleBytes(perStageWo / tp, isW8A8 ? bf16Storage : wStorage) +
+        roleBytes(perStageExperts / ep, expertStorage) +
+        roleBytes(perStageShared, wStorage) +
+        roleBytes(perStageGate, bf16Storage));
+    const markovConfidence = 2 * localVocab * dspark.markovRank + hidden + dspark.markovRank;
+    mtp += roleBytes(markovConfidence, bf16Storage);
+    if (isW8A8) mtp += roleBytes(2 * localVocab * hidden, bf16Storage);
+  }
+
+  let engram = 0;
+  if (model.engram) {
+    const engramSpec = model.engram;
+    const rows = engramSpec.numEmbeddings.reduce((sum, value) => sum + value, 0);
+    const nHeads = engramSpec.numHeads ?? 8;
+    const nCols = Math.max(1, engramSpec.maxNgram - 1) * nHeads;
+    const hcMult = model.hcMult ?? 4;
+    engram += roleBytes((rows * engramSpec.headDim) / ep, wStorage);
+    const wkvParams =
+      engramSpec.layerIds.length * nCols * engramSpec.headDim * hidden * (hcMult + 1);
+    engram += roleBytes(wkvParams, isW8A8 ? bf16Storage : wStorage);
+    engram += roleBytes(engramSpec.layerIds.length * 2 * hcMult * hidden, bf16Storage);
+  }
+
+  const vision = visionWeightBytes(model);
+  const raw = embedding + attention + moe + mtp + engram + vision;
+  const other = Math.max(0, weightBytesTotal - raw);
+  return {
+    embedding,
+    attention,
+    linear: 0,
+    moe,
+    mtp,
+    vision,
+    engram,
+    other,
+  };
 }
 
 export function estimateMemory(input: MemoryInput): MemoryBreakdown {
@@ -201,6 +347,20 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
   let linearWeightElements = 0;
   let expertWeightElements = 0;
   if (!model.tieEmbedding && isLastStage) weightElements += localVocab * model.hidden;
+  const moduleElems = emptyModules();
+  const addModule = (
+    id: WeightModuleId,
+    role: keyof ModuleElements,
+    elements: number,
+  ) => {
+    if (elements > 0) moduleElems[id][role] += elements;
+  };
+  addModule(
+    "embedding",
+    "w",
+    (isFirstStage ? localVocab * model.hidden : 0) +
+      (!model.tieEmbedding && isLastStage ? localVocab * model.hidden : 0),
+  );
 
   const addFullAttentionWeights = () => {
     qWeightElements += model.hidden * (model.qGate ? 2 : 1) * localQ * dq;
@@ -245,52 +405,98 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
   const hasHyper = Boolean(model.hyperConnection);
   for (const layerIndex of input.stageLayers) {
     const kind = layerKindAt(model, layerIndex);
-    if (hasHyper) weightElements += hyperLayerElements(model, p.tp);
-    else weightElements += 2 * model.hidden;
+    if (hasHyper) {
+      const added = hyperLayerElements(model, p.tp);
+      weightElements += added;
+      addModule("other", "w", added);
+    } else {
+      weightElements += 2 * model.hidden;
+      addModule("other", "w", 2 * model.hidden);
+    }
     if (model.engram) {
       const engramIndex = model.engram.layerIds.indexOf(layerIndex);
       if (engramIndex >= 0) {
         const rows = model.engram.numEmbeddings[engramIndex] ?? 0;
-        weightElements += (rows * model.engram.headDim) / Math.max(1, p.ep);
+        const added = (rows * model.engram.headDim) / Math.max(1, p.ep);
+        weightElements += added;
+        addModule("engram", "w", added);
       }
     }
     if (model.ple?.layerIds.includes(layerIndex)) {
-      weightElements += pleLayerElements(model, p.tp);
+      const added = pleLayerElements(model, p.tp);
+      weightElements += added;
+      addModule("engram", "w", added);
     }
+    const beforeAttention = {
+      w: weightElements,
+      q: qWeightElements,
+      lin: linearWeightElements,
+      exp: expertWeightElements,
+    };
+    let attentionModule: WeightModuleId = "attention";
     if (attentionKindAt(model, layerIndex) === "linear" && linearCfg) {
       addLinearAttentionWeights();
+      attentionModule = "linear";
     } else if (model.attention === "MLA" && mla) {
       addMlaAttentionWeights();
     } else {
       addFullAttentionWeights();
     }
+    addModule(attentionModule, "w", weightElements - beforeAttention.w);
+    addModule(attentionModule, "q", qWeightElements - beforeAttention.q);
+    addModule(attentionModule, "lin", linearWeightElements - beforeAttention.lin);
+    addModule(attentionModule, "exp", expertWeightElements - beforeAttention.exp);
+    const beforeMlp = { w: weightElements, exp: expertWeightElements };
     addMlpWeights(kind);
+    addModule("moe", "w", weightElements - beforeMlp.w);
+    addModule("moe", "exp", expertWeightElements - beforeMlp.exp);
   }
   if (isLastStage) {
-    if (hasHyper) weightElements += hyperMixerElements(model, p.tp);
-    else weightElements += model.hidden;
+    if (hasHyper) {
+      const added = hyperMixerElements(model, p.tp);
+      weightElements += added;
+      addModule("other", "w", added);
+    } else {
+      weightElements += model.hidden;
+      addModule("other", "w", model.hidden);
+    }
     const mtpCount = Math.max(0, model.mtpLayers ?? 0);
     const hc = model.hyperConnection;
+    const beforeMtp = {
+      w: weightElements,
+      q: qWeightElements,
+      lin: linearWeightElements,
+      exp: expertWeightElements,
+    };
     for (let mtp = 0; mtp < mtpCount; mtp++) {
       if (hasHyper && hc) {
-        weightElements += 2 * model.hidden * model.hidden;
+        // MTP fc_embedding + fc_hidden are TP-sharded projections.
+        weightElements += (2 * model.hidden * model.hidden) / Math.max(1, p.tp);
         weightElements += model.hidden + hc.count * model.hidden;
         weightElements += hyperMixerElements(model, p.tp);
         weightElements += hyperLayerElements(model, p.tp);
       } else {
-        weightElements += 2 * model.hidden * model.hidden + 3 * model.hidden;
+        weightElements +=
+          (2 * model.hidden * model.hidden) / Math.max(1, p.tp) + 3 * model.hidden;
         weightElements += 2 * model.hidden;
       }
       if (model.attention === "MLA" && mla) addMlaAttentionWeights();
       else addFullAttentionWeights();
       addMlpWeights(model.ffn === "moe" ? "moe" : "dense");
     }
+    addModule("mtp", "w", weightElements - beforeMtp.w);
+    addModule("mtp", "q", qWeightElements - beforeMtp.q);
+    addModule("mtp", "lin", linearWeightElements - beforeMtp.lin);
+    addModule("mtp", "exp", expertWeightElements - beforeMtp.exp);
   }
 
   const kvDivisor = Math.max(1, p.dcp * (phase === "P" ? p.pcp : 1));
   const kvDim =
     model.attention === "MLA" && mla ? mla.kvLoraRank + mla.ropeDim : localKv * (dq + dv);
-  const mtpKvLayers = isLastStage ? Math.max(0, model.mtpLayers ?? 0) : 0;
+  const includeMtp = input.includeMtp !== false;
+  const sparseKvInt8 = input.sparseKvInt8 === true;
+  const mtpKvLayers =
+    isLastStage && includeMtp ? Math.max(0, model.mtpLayers ?? 0) : 0;
   const kvElements =
     (input.batch * input.residentTokens * (fullLayerCount + mtpKvLayers) * kvDim) / kvDivisor;
   const linearStateElements =
@@ -299,6 +505,22 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
     localLinearValueHeads *
     (linearCfg?.keyHeadDim ?? 0) *
     (linearCfg?.valueHeadDim ?? 0);
+  const convKernel = Math.max(1, linearCfg?.convKernel ?? 4);
+  const convStateBytes = linearCfg
+    ? input.batch *
+      linearLayerCount *
+      linearQkvWidth *
+      Math.max(0, convKernel - 1) *
+      2
+    : 0;
+  const pleConvStateBytes = model.ple
+    ? input.batch *
+      model.ple.layerIds.length *
+      Math.ceil(model.ple.keyWidth / Math.max(1, p.tp)) *
+      Math.max(0, model.ple.convKernel - 1) *
+      Math.max(1, model.ple.ngramSize ?? 1) *
+      2
+    : 0;
 
   const genericWeightBytesTotal =
     storageBytes(weightElements, weightBytes) +
@@ -317,12 +539,69 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
   const hostWeightBytes = ledger
     ? (ledger.hostBytes ?? 0)
     : storageBytes(hostPleElements(model), weightBytes);
-  const kvOverride = model.kvBytesPerToken?.[kvStorage];
-  const kvBytesTotal =
-    kvOverride !== undefined
-      ? (input.batch * input.residentTokens * kvOverride) / kvDivisor
-      : storageBytes(kvElements, kvStorage);
-  const linearStateBytesTotal = linearStateElements * 4;
+  let weightModules: Record<string, number>;
+  if (model.architecture === "deepseek-v41" && ledger) {
+    weightModules = v41ModuleWeights(model, placement, weightBytesTotal);
+  } else {
+    const bytesOf = (id: WeightModuleId) =>
+      storageBytes(moduleElems[id].w, weightBytes) +
+      storageBytes(moduleElems[id].q, qStorage) +
+      storageBytes(moduleElems[id].lin, linearStorage) +
+      storageBytes(moduleElems[id].exp, expertStorage);
+    weightModules = {
+      embedding: bytesOf("embedding"),
+      attention: bytesOf("attention"),
+      linear: bytesOf("linear"),
+      moe: bytesOf("moe"),
+      mtp: bytesOf("mtp"),
+      vision: isFirstStage ? visionWeightBytes(model) : 0,
+      engram: bytesOf("engram"),
+      other: bytesOf("other"),
+    };
+    const moduleSum = Object.values(weightModules).reduce((sum, value) => sum + value, 0);
+    weightModules.other += weightBytesTotal - moduleSum;
+    if (weightModules.other < 0) {
+      // Keep the sum exact; a small negative residual can occur when the
+      // ledger uses F32 tiny params while the generic module split is BF16.
+      const diff = -weightModules.other;
+      weightModules.other = 0;
+      const donors = ["attention", "moe", "linear", "mtp", "engram", "embedding"];
+      for (const key of donors) {
+        if (diff <= 0) break;
+        const take = Math.min(weightModules[key], diff);
+        weightModules[key] -= take;
+      }
+    }
+  }
+  let kvBytesTotal: number;
+  let kvPersistentBytes = 0;
+  let kvWindowBytes = 0;
+  let kvDraftWindowBytes = 0;
+  let kvHashStateBytes = 0;
+  if (model.architecture === "deepseek-v41") {
+    const kv = v41KvBreakdown(
+      model,
+      precision,
+      input.residentTokens,
+      input.batch,
+      includeMtp,
+      sparseKvInt8,
+      kvDivisor,
+    );
+    kvBytesTotal = kv.totalBytes;
+    kvPersistentBytes = kv.persistentBytes;
+    kvWindowBytes = kv.windowBytes;
+    kvDraftWindowBytes = kv.draftWindowBytes;
+    kvHashStateBytes = kv.hashStateBytes;
+  } else {
+    const kvOverride = model.kvBytesPerToken?.[kvStorage];
+    kvBytesTotal =
+      kvOverride !== undefined
+        ? (input.batch * input.residentTokens * kvOverride) / kvDivisor
+        : storageBytes(kvElements, kvStorage);
+    kvPersistentBytes = kvBytesTotal;
+  }
+  const linearStateBytesTotal = linearStateElements * 4 + convStateBytes + pleConvStateBytes;
   const tokens = Math.max(0, input.tokensForOps);
   const actBytesPerElement = averageBytesPerElement(actStorage);
   const tensors: Interval[] = [];
@@ -447,8 +726,13 @@ export function estimateMemory(input: MemoryInput): MemoryBreakdown {
     residentBytes: weightBytesTotal + kvBytesTotal + linearStateBytesTotal,
     capacityBytes: placement.device.memoryBytes,
     weightsBytes: kindBytes("weights"),
+    weightModules,
     hostWeightBytes,
     kvBytes: kindBytes("kv"),
+    kvPersistentBytes,
+    kvWindowBytes,
+    kvDraftWindowBytes,
+    kvHashStateBytes,
     linearStateBytes: kindBytes("linear"),
     activeBytes: kindBytes("active"),
     workspaceBytes: kindBytes("workspace"),

@@ -13,7 +13,7 @@ import { hashObject } from "../schema/hash";
 import { getDevice, getModel, getTopology } from "../catalog";
 import { buildPlacement } from "../core/placement/ranks";
 import { resolvePrecision } from "../core/ir/shapes";
-import { kvPerRequestBytes } from "../core/engine";
+import { kvPerRequestBytes, speculativeTokensPerStep } from "../core/engine";
 
 export interface PdCapacityInput {
   qp: number;
@@ -159,6 +159,8 @@ function kvBytesFor(scene: Scene, candidate: Candidate): number {
   return kvPerRequestBytes(
     placement,
     scene.workload.prompt + scene.runtime.prefixTokens,
+    scene.runtime.includeMtp !== false,
+    scene.runtime.sparseKvInt8 === true,
   );
 }
 
@@ -173,10 +175,8 @@ export function searchPd(
   const linkBw = Math.max(0, options.linkGBs * 1e9 * netEff);
   const setupS = options.setupUs / 1e6;
   const maxSides = Math.max(1, options.maxSides ?? 12);
-  const speculativeTokens =
-    1 +
-    Math.max(0, scene.runtime.draftSteps) *
-      Math.min(1, Math.max(0, scene.runtime.draftAcceptance));
+  const model = getModel(scene.modelId);
+  const speculativeTokens = model ? speculativeTokensPerStep(scene, model) : 1;
   const usable = (candidate: Candidate) =>
     candidate.status === "OK" || candidate.status === "SLO_FAIL";
   const pPool = pCandidates

@@ -384,6 +384,12 @@ function resetUi(): void {
             />
           </label>
           <label class="field full">
+            <span><input v-model="local.runtime.includeMtp" type="checkbox" /> 计入 MTP / DSpark（decode 算子与 MTP KV）</span>
+          </label>
+          <label class="field full">
+            <span><input v-model="local.runtime.sparseKvInt8" type="checkbox" /> W8A8 稀疏 KV INT8（仅 DeepSeek V4.1，1765 B/token）</span>
+          </label>
+          <label class="field full">
             <span><input v-model="local.runtime.continuous" type="checkbox" /> 连续批处理</span>
           </label>
         </div>

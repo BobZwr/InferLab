@@ -41,6 +41,8 @@ export function createUiScene(): Scene {
       continuous: true,
       draftSteps: 0,
       draftAcceptance: 0,
+      includeMtp: true,
+      sparseKvInt8: false,
     },
     slo: { ttftP99Ms: 5000, itlP99Ms: 60, e2eP99Ms: null },
     pd: {

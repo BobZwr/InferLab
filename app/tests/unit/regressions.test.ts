@@ -40,7 +40,7 @@ describe("parallel layout is honored", () => {
     expect(one.ttftS).not.toBe(eight.ttftS);
 
     const qUp = (candidate: typeof one) =>
-      candidate.opCosts.find((op) => op.kind === "mla_q_up");
+      candidate.opCosts.find((op) => op.kind === "wq_b");
     expect(qUp(one)?.shape.N).toBe(64 * 512);
     expect(qUp(eight)?.shape.N).toBe(8 * 512);
   }, 30_000);

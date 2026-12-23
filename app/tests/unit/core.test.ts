@@ -127,25 +127,61 @@ describe("smoke scene", () => {
     expect(op.hbmBytes).toBe(qBytes + kvBytes + outBytes);
   });
 
-  it("applies speculative acceptance and KV offload as runtime proxies", () => {
+  it("applies chain-acceptance speculation and KV offload as runtime models", () => {
     const base = parseScene(smoke);
-    const baseCandidate = estimateCandidate({ scene: base, deviceId: "toy-chip-v1" });
+    const qwen = getModel("qwen3.5-27b")!;
+    const qwenScene = {
+      ...base,
+      modelId: "qwen3.5-27b",
+      devices: ["nvidia-h100-sxm-80gb"],
+      topologyId: "nvidia-cluster-1024",
+      mode: "theory" as const,
+      efficiencyId: null,
+      precision: qwen.precisionOptions![0].precision,
+      parallel: { tp: 1, pp: 1, dp: 1, pcp: 1, dcp: 1, ep: 1 },
+      workload: { prompt: 128, output: 16, batchPerReplica: 1, arrivalRps: 0 },
+      runtime: {
+        ...base.runtime,
+        prefixTokens: 0,
+        draftSteps: 0,
+        draftAcceptance: 0,
+        includeMtp: true,
+        sparseKvInt8: false,
+      },
+    };
+    const baseCandidate = estimateCandidate({
+      scene: qwenScene,
+      deviceId: "nvidia-h100-sxm-80gb",
+    });
     const speculative = estimateCandidate({
       scene: {
-        ...base,
-        runtime: { ...base.runtime, draftSteps: 4, draftAcceptance: 0.5 },
+        ...qwenScene,
+        runtime: { ...qwenScene.runtime, draftSteps: 4, draftAcceptance: 0.5 },
       },
-      deviceId: "toy-chip-v1",
+      deviceId: "nvidia-h100-sxm-80gb",
     });
     expect(speculative.tpotS!).toBeLessThan(baseCandidate.tpotS!);
     expect(speculative.outputTps!).toBeGreaterThan(baseCandidate.outputTps!);
+    // includeMtp=false drops MTP ops/KV but keeps weight capacity.
+    const withoutMtp = estimateCandidate({
+      scene: {
+        ...qwenScene,
+        runtime: { ...qwenScene.runtime, includeMtp: false },
+      },
+      deviceId: "nvidia-h100-sxm-80gb",
+    });
+    expect(withoutMtp.peakBreakdown!.kvBytes).toBeLessThan(
+      baseCandidate.peakBreakdown!.kvBytes,
+    );
+    expect(withoutMtp.opCosts.some((op) => op.layer >= qwen.numLayers)).toBe(false);
 
     const offloaded = estimateCandidate({
       scene: { ...base, runtime: { ...base.runtime, offloadTokens: 64 } },
       deviceId: "toy-chip-v1",
     });
-    expect(offloaded.peakBytes!).toBeLessThanOrEqual(baseCandidate.peakBytes!);
-    expect(offloaded.tpotS!).toBeGreaterThanOrEqual(baseCandidate.tpotS!);
+    const baseToy = estimateCandidate({ scene: base, deviceId: "toy-chip-v1" });
+    expect(offloaded.peakBytes!).toBeLessThanOrEqual(baseToy.peakBytes!);
+    expect(offloaded.tpotS!).toBeGreaterThanOrEqual(baseToy.tpotS!);
   });
 
   it("produces an estimate for the smoke scene", () => {
@@ -185,14 +221,28 @@ describe("smoke scene", () => {
     expect(candidate.opCosts.some((op) => op.kind === "lm_head_allgather")).toBe(true);
   });
 
-  it("exports a linear operator ledger as graph IR", () => {
+  it("exports a dependency DAG as graph IR", () => {
     const candidate = estimateCandidate({ scene, deviceId: "toy-chip-v1" });
     const ir = buildOpGraphIr(candidate);
-    expect(ir.irVersion).toBe("1.0");
-    expect(ir.graphKind).toBe("linear-op-ledger");
+    expect(ir.irVersion).toBe("2.0");
+    expect(ir.graphKind).toBe("dependency-dag");
     const decodeOps = candidate.opCosts.filter((op) => op.phase === "D");
     expect(ir.phases.D.nodes).toHaveLength(decodeOps.length);
-    expect(ir.phases.D.edges).toHaveLength(Math.max(0, decodeOps.length - 1));
+    expect(ir.phases.D.edges.length).toBeGreaterThan(0);
+    const ids = new Set(ir.phases.D.nodes.map((node) => node.id));
+    for (const edge of ir.phases.D.edges) {
+      expect(ids.has(edge.from)).toBe(true);
+      expect(ids.has(edge.to)).toBe(true);
+      expect(["data", "comm", "control"]).toContain(edge.kind);
+    }
+    expect(ir.phases.D.edges.some((edge) => edge.kind === "data")).toBe(true);
+    // Independent projections should branch from the same input instead of a pure chain.
+    const qProj = ir.phases.D.nodes.find((node) => node.kind === "q_proj");
+    const kvProj = ir.phases.D.nodes.find((node) => node.kind === "kv_proj");
+    expect(qProj && kvProj).toBeTruthy();
+    const qDeps = ir.phases.D.edges.filter((edge) => edge.to === qProj!.id).map((edge) => edge.from);
+    const kvDeps = ir.phases.D.edges.filter((edge) => edge.to === kvProj!.id).map((edge) => edge.from);
+    expect(qDeps).toEqual(kvDeps);
     expect(ir.phases.D.nodes[0].phase).toBe("D");
   });
 

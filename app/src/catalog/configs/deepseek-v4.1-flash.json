@@ -101,11 +101,11 @@
     }
   ],
   "notes": [
-    "官方 config.json（text_config）已核对；这是 DeepSeek-V4.1-Flash 的近似架构映射。",
+    "官方 config.json（text_config）已核对；DeepSeek-V4.1-Flash，40 层 MoE（384 路由专家 top-6 + 1 共享专家），MLA/CSA2 头 64×512。",
     "官方 quantization_config：FP8 block W8A8（32×32）、dynamic activation、routed experts FP4、KV cache FP4；这是唯一的官方精度方案，W8A8 指其中的 FP8 W8A8，不是独立 INT8 checkpoint。",
     "precisionOptions 第二项 w8a8-int8 是部署对照口径，不是官方发布的 INT8 checkpoint；默认 Atlas A3 场景使用它以匹配 910C 的可执行精度。",
-    "Engram 查表已按 Host DDR proxy 接入主账；DSA/CSA indexer、视觉塔、hc_mult 仍未进入成本路径，当前按 MLA-like + window=128 代理。",
-    "3 层 MTP 已识别；投机解码由运行时 draftSteps/接受率代理，不等同于 EAGLE-3 树验证成本。"
+    "精确成本路径：40 层 CSA2（2 SWA + 4 Full + 4 Reindex + 30 Reuse，共享 KV 源层 [2,8,14,20]）、O-LoRA wo_a/wo_b、HC、Engram 哈希表/wkv/gate、3 阶段 DSpark（block=5，128 专家 top-3）。",
+    "权重账本按官方 checkpoint 张量头核对；视觉塔权重已计入账本，视觉编码算子仍未进入 decode 成本路径。"
   ],
   "engram": {
     "layerIds": [
@@ -117,7 +117,8 @@
       384006168,
       384016682
     ],
-    "headDim": 256
+    "headDim": 256,
+    "numHeads": 8
   },
   "sparseAttention": {
     "indexerHeads": 32,
@@ -198,6 +199,50 @@
       "distributedBytes": 779587185216,
       "tpShardedBytes": 11788091392,
       "replicatedBytes": 6038154056
+    }
+  },
+  "architecture": "deepseek-v41",
+  "oGroups": 8,
+  "oLoRA": 1024,
+  "kvSourceLayers": [
+    2,
+    8,
+    14,
+    20
+  ],
+  "indexSourceLayers": [
+    2,
+    8,
+    14,
+    20,
+    24,
+    28,
+    32,
+    36
+  ],
+  "candidateTopkBlocks": 2048,
+  "candidateBlockSize": 8,
+  "hcMult": 4,
+  "hcSinkhornIters": 20,
+  "dspark": {
+    "blockSize": 5,
+    "targetLayerCount": 3,
+    "markovRank": 256,
+    "experts": 128,
+    "topK": 3
+  },
+  "weightLedgerByStorage": {
+    "FP8|FP8|BF16|FP8|BF16|FP8": {
+      "totalBytes": 788871694680,
+      "replicatedBytes": 5633498440,
+      "tpShardedBytes": 5897216000,
+      "distributedBytes": 777340980240
+    },
+    "BF16|BF16|BF16|BF16|BF16|BF16": {
+      "totalBytes": 1526495246152,
+      "replicatedBytes": 9784423240,
+      "tpShardedBytes": 9140436992,
+      "distributedBytes": 1507570385920
     }
   }
 }

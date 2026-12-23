@@ -40,6 +40,8 @@ const runtimeSchema = z.object({
   continuous: z.boolean().default(true),
   draftSteps: nonNegativeInt.default(0),
   draftAcceptance: z.number().min(0).max(1).default(0),
+  includeMtp: z.boolean().default(true),
+  sparseKvInt8: z.boolean().default(false),
 });
 
 const sloSchema = z.object({
@@ -136,6 +138,8 @@ const defaultScene = (): Scene => ({
     continuous: true,
     draftSteps: 0,
     draftAcceptance: 0,
+    includeMtp: true,
+    sparseKvInt8: false,
   },
   slo: { ttftP99Ms: 2000, itlP99Ms: 60, e2eP99Ms: null },
   pd: {
@@ -273,6 +277,8 @@ export function migrateScene(raw: unknown): Scene {
         1,
         Math.max(0, num(runtimeRaw.draftAcceptance, defaults.runtime.draftAcceptance)),
       ),
+      includeMtp: runtimeRaw.includeMtp !== false,
+      sparseKvInt8: runtimeRaw.sparseKvInt8 === true,
     },
     slo: {
       ttftP99Ms: nullableThreshold(sloRaw.ttftP99Ms, defaults.slo.ttftP99Ms),

@@ -4,6 +4,7 @@ import type {
   CandidatePlan,
   DeviceSpec,
   MemoryBreakdown,
+  ModelSpec,
   OpCost,
   Parallel,
   Reason,
@@ -23,6 +24,7 @@ import { buildPlacement, worldSize, type Placement } from "./placement/ranks";
 import { resolvePrecision, averageBytesPerElement } from "./ir/shapes";
 import { buildStageOps, type StageOpsResult } from "./ir/ops";
 import { estimateMemory } from "./schedule/memory";
+import { v41KvBreakdown } from "./kv";
 import { pipelineLatency, pipelineTime } from "./schedule/timeline";
 import {
   phaseUtilization,
@@ -201,7 +203,29 @@ function dominantBound(totals: Record<Bound, number>): Bound | null {
   return max > 0 ? best : null;
 }
 
-export function kvPerRequestBytes(placement: Placement, tokens: number): number {
+/** Chain acceptance: E[tokens/step] = 1 + p + ... + p^k. */
+export function expectedSpeculativeTokens(draftSteps: number, acceptance: number): number {
+  const k = Math.max(0, Math.floor(draftSteps));
+  const p = Math.min(1, Math.max(0, acceptance));
+  if (k <= 0 || p <= 0) return 1;
+  if (p >= 1) return k + 1;
+  return (1 - Math.pow(p, k + 1)) / (1 - p);
+}
+
+export function speculativeTokensPerStep(scene: Scene, model: ModelSpec): number {
+  if (scene.runtime.includeMtp === false) return 1;
+  if ((model.mtpLayers ?? 0) <= 0 && !model.dspark) return 1;
+  let k = Math.max(0, Math.floor(scene.runtime.draftSteps));
+  if (model.dspark) k = Math.min(k, Math.max(1, model.dspark.blockSize));
+  return expectedSpeculativeTokens(k, scene.runtime.draftAcceptance);
+}
+
+export function kvPerRequestBytes(
+  placement: Placement,
+  tokens: number,
+  includeMtp = true,
+  sparseKvInt8 = false,
+): number {
   const model = placement.model;
   const p = placement.scene.parallel;
   const dq = model.headDim;
@@ -214,22 +238,46 @@ export function kvPerRequestBytes(placement: Placement, tokens: number): number 
     { length: model.numLayers },
     (_, index) => attentionKindAt(model, index),
   ).filter((kind) => kind === "linear").length;
-  const fullLayers = Math.max(0, model.numLayers - linearLayers) + Math.max(0, model.mtpLayers ?? 0);
-  const kvOverride = model.kvBytesPerToken?.[placement.precision.kv.storage];
-  const kvBytes =
-    kvOverride !== undefined
-      ? (tokens * kvOverride) / Math.max(1, p.dcp)
-      : (tokens * dim * averageBytesPerElement(placement.precision.kv.storage) * fullLayers) /
-        Math.max(1, p.dcp);
+  const mtpLayers = includeMtp ? Math.max(0, model.mtpLayers ?? 0) : 0;
+  const fullLayers = Math.max(0, model.numLayers - linearLayers) + mtpLayers;
+  let kvBytes: number;
+  if (model.architecture === "deepseek-v41") {
+    kvBytes = v41KvBreakdown(
+      model,
+      placement.precision,
+      tokens,
+      1,
+      includeMtp,
+      sparseKvInt8,
+      Math.max(1, p.dcp),
+    ).totalBytes;
+  } else {
+    const kvOverride = model.kvBytesPerToken?.[placement.precision.kv.storage];
+    kvBytes =
+      kvOverride !== undefined
+        ? (tokens * kvOverride) / Math.max(1, p.dcp)
+        : (tokens * dim * averageBytesPerElement(placement.precision.kv.storage) * fullLayers) /
+          Math.max(1, p.dcp);
+  }
   const linearCfg = model.linearAttention;
-  const stateBytes = linearCfg
-    ? linearLayers *
-      Math.ceil(linearCfg.numValueHeads / p.tp) *
-      linearCfg.keyHeadDim *
-      linearCfg.valueHeadDim *
-      4
+  const localLinearKeyHeads = linearCfg ? Math.ceil(linearCfg.numKeyHeads / p.tp) : 0;
+  const localLinearValueHeads = linearCfg ? Math.ceil(linearCfg.numValueHeads / p.tp) : 0;
+  const localConvDim = linearCfg
+    ? 2 * localLinearKeyHeads * linearCfg.keyHeadDim +
+      localLinearValueHeads * linearCfg.valueHeadDim
     : 0;
-  return kvBytes + stateBytes;
+  const stateBytes = linearCfg
+    ? linearLayers * localLinearValueHeads * linearCfg.keyHeadDim * linearCfg.valueHeadDim * 4 +
+      linearLayers * localConvDim * Math.max(0, linearCfg.convKernel - 1) * 2
+    : 0;
+  const pleStateBytes = model.ple
+    ? model.ple.layerIds.length *
+      Math.ceil(model.ple.keyWidth / Math.max(1, p.tp)) *
+      Math.max(0, model.ple.convKernel - 1) *
+      Math.max(1, model.ple.ngramSize ?? 1) *
+      2
+    : 0;
+  return kvBytes + stateBytes + pleStateBytes;
 }
 
 export function estimateCandidate(options: EstimateOptions): Candidate {
@@ -298,9 +346,23 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
       warnings.push("首 token 由 D 侧生成：交接和首个 D 步进入 TTFT。");
     }
     if (scene.runtime.draftSteps > 0) {
-      warnings.push(
-        `投机解码按 ${scene.runtime.draftSteps} 步 × ${(scene.runtime.draftAcceptance * 100).toFixed(0)}% 接受率线性加速；未计草稿模型与树验证成本。`,
-      );
+      if (scene.runtime.includeMtp === false) {
+        warnings.push("includeMtp=false：投机草稿步数被忽略，decode 不生成 MTP/DSpark 算子与 MTP KV。");
+      } else if ((model.mtpLayers ?? 0) <= 0 && !model.dspark) {
+        warnings.push("模型没有 MTP/DSpark 草稿头：投机草稿步数被忽略。");
+      } else {
+        const k = Math.min(
+          Math.max(0, Math.floor(scene.runtime.draftSteps)),
+          model.dspark ? Math.max(1, model.dspark.blockSize) : Number.MAX_SAFE_INTEGER,
+        );
+        const e = expectedSpeculativeTokens(k, scene.runtime.draftAcceptance);
+        warnings.push(
+          `投机解码按链式接受 E=${e.toFixed(3)} tokens/step（k=${k}, p=${(scene.runtime.draftAcceptance * 100).toFixed(0)}%）；目标模型验证 k+1 个位置，草稿头按轮次缩放；未计树验证/回滚成本。`,
+        );
+      }
+    }
+    if (scene.runtime.sparseKvInt8 && model.architecture !== "deepseek-v41") {
+      warnings.push("sparseKvInt8 仅对 DeepSeek V4.1 W8A8 生效；当前模型忽略该开关。");
     }
     if (scene.runtime.offloadTokens > 0) {
       warnings.push(
@@ -318,7 +380,7 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
     if (model.window !== null) {
       warnings.push(`滑动窗口 ${model.window} 已用于有效注意力对数。`);
     }
-    if (model.attention === "MLA") {
+    if (model.attention === "MLA" && model.architecture !== "deepseek-v41") {
       warnings.push("MLA 为吸收路径简化代理，需用真实 shape 夹具复核。");
     }
 
@@ -382,27 +444,74 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
     const kvResidentTokens = scene.runtime.prefixTokens + scene.workload.prompt;
     const offloadS =
       offloadedTokens > 0 && kvResidentTokens > 0
-        ? (kvPerRequestBytes(placement, kvResidentTokens) *
+        ? (kvPerRequestBytes(
+            placement,
+            kvResidentTokens,
+            scene.runtime.includeMtp !== false,
+            scene.runtime.sparseKvInt8 === true,
+          ) *
             (offloadedTokens / Math.max(1, kvResidentTokens + scene.workload.output))) /
           Math.max(1, placement.device.hostBw ?? 64e9)
         : 0;
-    const decodeEffectiveS = decodeLatency + offloadS;
+    const includeMtp = scene.runtime.includeMtp !== false;
+    const hasDraftHead = (model.mtpLayers ?? 0) > 0 || Boolean(model.dspark);
+    let draftK =
+      includeMtp && hasDraftHead ? Math.max(0, Math.floor(scene.runtime.draftSteps)) : 0;
+    if (model.dspark) draftK = Math.min(draftK, Math.max(1, model.dspark.blockSize));
+    const specTokens =
+      draftK > 0
+        ? expectedSpeculativeTokens(draftK, scene.runtime.draftAcceptance)
+        : 1;
+    let decodeEffectiveS = decodeLatency + offloadS;
     // Latency is per request; the throughput pipeline covers the whole batch.
-    const decodeEffectivePipelineS = decodePipelineS + offloadS * batch;
-    const draftTokensPerStep =
-      Math.max(0, scene.runtime.draftSteps) * Math.min(1, Math.max(0, scene.runtime.draftAcceptance));
-    const speculativeTokensPerStep = 1 + draftTokensPerStep;
+    let decodeEffectivePipelineS = decodePipelineS + offloadS * batch;
+    if (draftK > 0) {
+      const decodeOps = dResults.flatMap((result) => result.ops);
+      const mainOps = decodeOps.filter((op) => op.layer < model.numLayers);
+      const draftOps = decodeOps.filter((op) => op.layer >= model.numLayers);
+      const verifyPositions = draftK + 1;
+      const rounds = model.dspark
+        ? Math.ceil(draftK / Math.max(1, model.dspark.blockSize))
+        : draftK;
+      const mainStepS = mainOps.reduce((sum, op) => {
+        if (op.opClass === "comm") return sum + op.durationS * verifyPositions;
+        let computeFactor = verifyPositions;
+        if (op.opClass === "gemm") {
+          const m = Math.max(1, Number(op.shape.M ?? op.shape.tokens ?? 1));
+          const tileM = Math.max(1, Number(op.inputs.tileM ?? 128));
+          computeFactor =
+            Math.ceil((m * verifyPositions) / tileM) /
+            Math.max(1, Math.ceil(m / tileM));
+        }
+        return (
+          sum +
+          op.fixedS +
+          Math.max(op.computeS * computeFactor, op.hbmS, op.l2S)
+        );
+      }, 0);
+      const draftStepS =
+        draftOps.reduce((sum, op) => sum + op.durationS, 0) * rounds;
+      const stepS = mainStepS + draftStepS;
+      const scale = decodeLatency > 0 ? stepS / decodeLatency : 1;
+      decodeEffectiveS = stepS + offloadS;
+      decodeEffectivePipelineS = decodePipelineS * scale + offloadS * batch;
+    }
     const promptTps = (batch * parallel.dp * scene.workload.prompt) / Math.max(1e-12, prefillPipelineS);
     const outputTps =
-      (batch * parallel.dp * speculativeTokensPerStep) / Math.max(1e-12, decodeEffectivePipelineS);
+      (batch * parallel.dp * specTokens) / Math.max(1e-12, decodeEffectivePipelineS);
     const qps = outputTps / scene.workload.output;
-    const tpotS = decodeEffectiveS / speculativeTokensPerStep;
+    const tpotS = decodeEffectiveS / specTokens;
     const singleUserTps = tpotS > 0 ? 1 / tpotS : null;
     const netEff = scene.mode === "theory" ? 1 : efficiency.network;
     const handoffS =
       scene.runtime.firstToken === "D" && scene.pd.mode === "split"
         ? scene.pd.setupUs / 1e6 +
-          kvPerRequestBytes(placement, scene.workload.prompt + scene.runtime.prefixTokens) /
+          kvPerRequestBytes(
+            placement,
+            scene.workload.prompt + scene.runtime.prefixTokens,
+            scene.runtime.includeMtp !== false,
+            scene.runtime.sparseKvInt8 === true,
+          ) /
             Math.max(1, scene.pd.linkGBs * 1e9 * netEff)
         : 0;
     const serviceTtftS =
@@ -471,6 +580,8 @@ export function estimateCandidate(options: EstimateOptions): Candidate {
           stageLayers: layers,
           stageIndex,
           stageCount: stages.length,
+          includeMtp: scene.runtime.includeMtp !== false,
+          sparseKvInt8: scene.runtime.sparseKvInt8 === true,
         });
         if (!worst || memory.totalBytes > worst.totalBytes) worst = memory;
       });

@@ -134,10 +134,10 @@
   ],
   "notes": [
     "官方 ModelScope config.json（text_config）已核对；Qwen4-35B-A3B，40 层，256 专家 top-8 + 1 共享专家；base 35B + 20B n-gram embedding + 1 层 MTP。",
-    "混合注意力：30 层 linear_attention + 10 层 indexed full_attention（每 4 层一次 full）；full 层含 qGate 与 indexer，线性层按 conv/gate/scan 代理。",
+    "混合注意力：30 层 linear_attention + 10 层 indexed full_attention（每 4 层一次 full）；full 层含 qGate、QK norm 与 indexer，线性层按 GDN 投影/conv/gate/recurrent 算子拆分。",
     "权重按官方 checkpoint 张量头核对：56,823,261,843 参数 / 113.65 GB；含 n-gram 表 20.480B、MTP 0.859B、视觉塔 0.447B、hyper-connection 0.356B、PLE 0.021B、indexer 0.014B。",
     "PLE 的 n-gram embedding 表（20.48B 参数 / 40.96 GB）按官方 CPU offload 口径计入 hostWeightBytes，不计入加速器常驻权重；其余权重按精确 checkpoint 账本计。",
-    "MTP 权重与额外 indexed-attention KV 已计入容量；indexer/稀疏注意力与 MTP 投机解码算子成本尚未精确接入，状态 partial。"
+    "indexer QK 投影/打分/top-k、压缩组预算、hyper-connection、PLE n-gram/投影/norm/gate/conv 与 MTP 层算子已进入 decode 账；视觉编码算子仍未接入，状态 partial。"
   ],
   "maxContext": 1048576,
   "vision": {
@@ -179,13 +179,15 @@
     "ngramVocabBase": 10000000,
     "ngramVocabDivisibleBy": 512,
     "ngramDim": 128,
-    "hostOffload": true
+    "hostOffload": true,
+    "ngramSize": 3
   },
   "sparseAttention": {
     "indexerHeads": 4,
     "indexerHeadDim": 128,
     "topK": 2048,
     "compressRatios": [],
-    "indexerKvHeads": 1
+    "indexerKvHeads": 1,
+    "indexerCompressRatio": 4
   }
 }

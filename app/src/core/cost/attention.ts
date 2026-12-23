@@ -86,6 +86,9 @@ export function attentionCost(ctx: CostContext, params: AttentionParams): OpCost
       kvBlocks,
       matmulFlops,
       softmaxFlops,
+      kvBytes: kvUnique,
+      qBytes,
+      outBytes,
       peak: peak * rates.compute,
     },
     assumptions: [

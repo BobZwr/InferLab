@@ -158,17 +158,28 @@ function flopsCategory(kind: string): Exclude<keyof FlopsBreakdown, "total"> {
     kind === "kv_proj" ||
     kind === "rope" ||
     kind === "attn_gate" ||
-    kind === "linear_qkv" ||
-    kind === "linear_attention" ||
+    kind === "qk_norm" ||
+    kind.startsWith("linear_") ||
+    kind.startsWith("indexer_") ||
     kind === "mla_q_down" ||
     kind === "mla_q_up" ||
-    kind === "mla_kv_down"
+    kind === "mla_kv_down" ||
+    kind === "wq_a" ||
+    kind === "wq_b" ||
+    kind === "wkv" ||
+    kind === "wo_a" ||
+    kind === "wo_b" ||
+    kind.startsWith("compressor_") ||
+    kind === "attention_csa_window" ||
+    kind === "attention_csa_comp" ||
+    kind === "dspark_attention"
   ) {
     return "attention";
   }
   if (
     kind.includes("moe") ||
     kind.startsWith("grouped_") ||
+    kind.startsWith("dspark_grouped_") ||
     kind === "router" ||
     kind === "topk" ||
     kind.startsWith("shared_")

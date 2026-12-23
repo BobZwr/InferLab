@@ -48,6 +48,10 @@ export interface RuntimeConfig {
   continuous: boolean;
   draftSteps: number;
   draftAcceptance: number;
+  /** Include MTP/DSpark layers in decode ops and MTP KV (capacity still counts MTP weights). */
+  includeMtp: boolean;
+  /** DeepSeek V4.1 W8A8 sparse compressed-KV INT8 layout (1765 B/token persistent). */
+  sparseKvInt8: boolean;
 }
 
 export interface SloConfig {
@@ -115,6 +119,16 @@ export interface EngramSpec {
   maxNgram: number;
   numEmbeddings: number[];
   headDim: number;
+  /** Hash heads per n-gram order (hash cols = (maxNgram - 1) * numHeads). */
+  numHeads?: number;
+}
+
+export interface DSparkSpec {
+  blockSize: number;
+  targetLayerCount: number;
+  markovRank: number;
+  experts: number;
+  topK: number;
 }
 
 export interface SparseAttentionSpec {
@@ -124,6 +138,8 @@ export interface SparseAttentionSpec {
   compressRatios: number[];
   /** Query/key head split for indexers whose projection is (qHeads + kvHeads) x headDim. */
   indexerKvHeads?: number;
+  /** Compression group size for indexers whose QSA compresses tokens before scoring. */
+  indexerCompressRatio?: number;
 }
 
 export interface HyperConnectionSpec {
@@ -140,6 +156,7 @@ export interface PleSpec {
   valueWidth: number;
   /** (ngram_size - 1) x heads_per_ngram. */
   ngramHeads: number;
+  ngramSize?: number;
   ngramVocabBase: number;
   ngramVocabDivisibleBy: number;
   ngramDim: number;
@@ -215,6 +232,22 @@ export interface ModelSpec {
   mtpLayers?: number;
   /** Exact checkpoint-derived per-card weight partition, keyed by precision option id. */
   weightLedgers?: Record<string, WeightLedger>;
+  /** Exact ledgers for resolved fallback storage signatures: w|a|q|kv|linear|expert. */
+  weightLedgerByStorage?: Record<string, WeightLedger>;
+  /** Specialized architecture path (e.g. deepseek-v41). */
+  architecture?: string;
+  /** Grouped O-projection LoRA rank/groups for DeepSeek V4.1 CSA2. */
+  oGroups?: number;
+  oLoRA?: number;
+  /** CSA2 shared KV cache source layers and indexer source layers. */
+  kvSourceLayers?: number[];
+  indexSourceLayers?: number[];
+  candidateTopkBlocks?: number;
+  candidateBlockSize?: number;
+  /** Hyper-connection stream multiplier (DeepSeek V4/V4.1). */
+  hcMult?: number;
+  /** DSpark speculative draft head metadata (DeepSeek V4.1). */
+  dspark?: DSparkSpec;
   /** Only config-declared precision schemes; never inferred combinations. */
   precisionOptions?: ModelPrecisionOption[];
   notes: string[];
@@ -335,9 +368,16 @@ export interface MemoryBreakdown {
   residentBytes: number;
   capacityBytes: number;
   weightsBytes: number;
+  /** Per-card weight capacity split by model module (embedding/attention/linear/moe/mtp/vision/engram/other). */
+  weightModules: Record<string, number>;
   /** Checkpoint weights intentionally kept in host memory (CPU offload). */
   hostWeightBytes: number;
   kvBytes: number;
+  /** KV composition: persistent compressed+index, bounded window rings, DSpark windows, Engram hash state. */
+  kvPersistentBytes: number;
+  kvWindowBytes: number;
+  kvDraftWindowBytes: number;
+  kvHashStateBytes: number;
   linearStateBytes: number;
   activeBytes: number;
   workspaceBytes: number;

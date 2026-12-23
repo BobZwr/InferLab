@@ -8,6 +8,8 @@ import ChartFrame from "../components/ChartFrame.vue";
 import SvgPlot, { type PlotPoint, type PlotSeries } from "../components/SvgPlot.vue";
 import CostTable, { type Column } from "../components/CostTable.vue";
 import ScanFactorsDialog from "../components/ScanFactorsDialog.vue";
+import MemoryModuleChart from "../components/MemoryModuleChart.vue";
+import { buildMemoryModuleRows } from "../core/memoryModules";
 import type { ScanGrid } from "../core/engine";
 import { getModel, getTopology } from "../catalog";
 import { deviceColor, fmtBytes, fmtMs, fmtNumber, fmtPct, fmtTps, statusClass, statusLabel } from "../ui/format";
@@ -19,6 +21,9 @@ const ui = useUiStore();
 
 const devices = computed(() => scenario.snapshot.devices);
 const selected = computed(() => run.selectedCandidate);
+const memoryModules = computed(() =>
+  selected.value && modelSpec.value ? buildMemoryModuleRows(selected.value, modelSpec.value) : [],
+);
 const topology = computed(() => getTopology(scenario.snapshot.topologyId));
 const modelSpec = computed(() => getModel(scenario.snapshot.modelId));
 const scanOpen = ref(false);
@@ -489,6 +494,17 @@ function runScan(): void {
       还没有可展示的候选。运行搜索，或检查场景配置。
     </div>
 
+    <div v-if="selected && memoryModules.length" class="card" style="margin-bottom: 16px">
+      <div class="card-head">
+        <div>
+          <h2>内存模块：Capacity vs Read</h2>
+          <div class="sub">按模型模块对比（Attention / GDN / MoE / Embedding / MTP / KV / State 等）的峰值容量与 decode 单步 HBM 流量</div>
+        </div>
+        <span class="tag">单卡 · {{ selected.peakBreakdown?.peakPhase ?? "—" }} 峰值</span>
+      </div>
+      <MemoryModuleChart :rows="memoryModules" />
+    </div>
+
     <div class="grid">
       <div class="card">
         <div class="card-head">
@@ -609,6 +625,10 @@ function runScan(): void {
             <dt>Batch</dt><dd>{{ selected.plan.batchPerReplica }}</dd>
             <dt>实占卡</dt><dd>{{ selected.cards }}</dd>
             <dt>系统显存</dt><dd>{{ fmtBytes(selected.systemPeakBytes) }}（单卡峰值 {{ fmtBytes(selected.peakBytes) }} × {{ selected.cards }}）</dd>
+            <dt v-if="selected.peakBreakdown && (selected.peakBreakdown.kvWindowBytes > 0 || selected.peakBreakdown.kvDraftWindowBytes > 0 || selected.peakBreakdown.kvHashStateBytes > 0)">KV 构成</dt>
+            <dd v-if="selected.peakBreakdown && (selected.peakBreakdown.kvWindowBytes > 0 || selected.peakBreakdown.kvDraftWindowBytes > 0 || selected.peakBreakdown.kvHashStateBytes > 0)">
+              持久 {{ fmtBytes(selected.peakBreakdown.kvPersistentBytes) }} · 窗口 {{ fmtBytes(selected.peakBreakdown.kvWindowBytes) }} · 草稿窗 {{ fmtBytes(selected.peakBreakdown.kvDraftWindowBytes) }} · Hash {{ fmtBytes(selected.peakBreakdown.kvHashStateBytes) }}
+            </dd>
             <dt>利用率 P</dt><dd>MFU {{ fmtPct(selected.prefillMfu) }} · MBU {{ fmtPct(selected.prefillMbu) }} · MCU {{ fmtPct(selected.prefillMcu) }} · CBU {{ fmtPct(selected.prefillCbu) }}</dd>
             <dt>利用率 D</dt><dd>MFU {{ fmtPct(selected.decodeMfu) }} · MBU {{ fmtPct(selected.decodeMbu) }} · MCU {{ fmtPct(selected.decodeMcu) }} · CBU {{ fmtPct(selected.decodeCbu) }}</dd>
             <dt>Decode 比值</dt><dd>强度 {{ fmtNumber(selected.decodeComputeIntensity, 2) }} FLOP/B · FLOPS/容量 {{ fmtNumber(selected.decodeFlopsPerCapacity, 2) }} ({{ fmtNumber(selected.decodeFlopsPerCapacityS, 2) }}/s) · BW/容量 {{ fmtNumber(selected.decodeBandwidthPerCapacity, 3) }} ({{ fmtNumber(selected.decodeBandwidthPerCapacityS, 3) }}/s) · FLOPS/通信 {{ fmtNumber(selected.decodeFlopsPerComm, 2) }}</dd>

@@ -8,16 +8,17 @@ import { eplbScan, expertLoadsFor, type EplbRow } from "../search/eplb";
 import ChartFrame from "../components/ChartFrame.vue";
 import SvgPlot, { type PlotSeries } from "../components/SvgPlot.vue";
 import CostTable, { type Column } from "../components/CostTable.vue";
-import { fmtBytes, fmtPct, fmtTps } from "../ui/format";
+import { fmtBytes, fmtMs, fmtPct, fmtTps } from "../ui/format";
 import { averageBytesPerElement } from "../core/ir/shapes";
 import { solveMaxBatchForTpot, type TpotBatchResult } from "../core/engine";
+import { speculativeFrontier, speculativeSweep, type SpeculativePoint } from "../search/speculative";
 import type { SensitivityRow } from "../search/sensitivity";
 
 const scenario = useScenarioStore();
 const run = useRunStore();
 const ui = useUiStore();
 
-const tab = ref<"hardware" | "sequence" | "ep" | "batch" | "precision" | "eplb">("hardware");
+const tab = ref<"hardware" | "sequence" | "ep" | "batch" | "precision" | "speculative" | "eplb">("hardware");
 const deviceId = ref(run.selectedCandidate?.deviceId ?? scenario.snapshot.devices[0] ?? "");
 const capacityFactor = ref(1.25);
 const skew = ref(0.6);
@@ -25,6 +26,12 @@ const effPhase = ref<"P" | "D">("P");
 const deviceTouched = ref(false);
 const tpotTargetMs = ref(50);
 const batchSolution = ref<TpotBatchResult | null>(null);
+const specK = ref(3);
+const specP = ref(0.85);
+const specTargetTpotMs = ref(50);
+const specPoints = ref<SpeculativePoint[]>([]);
+const specFrontier = ref<SpeculativePoint[]>([]);
+const specSolution = ref<TpotBatchResult | null>(null);
 
 watch(
   () => run.selectedCandidate?.deviceId,
@@ -393,12 +400,95 @@ function precisionFormat(value: number): string {
   return row?.label ?? String(value);
 }
 
+const specSeries = computed<PlotSeries[]>(() => {
+  if (specPoints.value.length === 0) return [];
+  const all = specPoints.value
+    .filter((point) => point.userTps !== null && point.perGpuTps !== null)
+    .map((point) => ({
+      x: point.userTps!,
+      y: point.perGpuTps!,
+      label: `batch ${point.batch} · E=${point.tokensPerStep.toFixed(2)} tok/step\nTPOT ${fmtMs(point.candidate.tpotS, 2)} · ${fmtTps(point.perGpuTps)}/卡 · ${point.candidate.status}`,
+    }));
+  const front = specFrontier.value
+    .filter((point) => point.userTps !== null && point.perGpuTps !== null)
+    .map((point) => ({
+      x: point.userTps!,
+      y: point.perGpuTps!,
+      label: `前沿 · batch ${point.batch} · E=${point.tokensPerStep.toFixed(2)} tok/step\nTPOT ${fmtMs(point.candidate.tpotS, 2)} · ${fmtTps(point.perGpuTps)}/卡`,
+    }));
+  return [
+    { id: "spec-all", label: "全部可行点", color: "#7b8ba3", kind: "scatter", points: all },
+    { id: "spec-front", label: "Pareto 前沿", color: "#365ee9", kind: "scatter", points: front },
+  ];
+});
+
+const specTableRows = computed(() => {
+  const frontierIds = new Set(specFrontier.value.map((point) => point.candidate.id));
+  return specPoints.value.map((point) => ({
+    __id: point.candidate.id,
+    batch: point.batch,
+    k: point.draftSteps,
+    p: point.acceptance,
+    tokensPerStep: point.tokensPerStep,
+    tpot: point.candidate.tpotS,
+    userTps: point.userTps,
+    perGpuTps: point.perGpuTps,
+    status: point.candidate.status,
+    frontier: frontierIds.has(point.candidate.id) ? "是" : "",
+    peak: point.candidate.peakBytes,
+  }));
+});
+
+const specColumns: Column[] = [
+  { key: "batch", label: "Batch", align: "right" },
+  { key: "k", label: "k", align: "right" },
+  { key: "p", label: "p", align: "right" },
+  { key: "tokensPerStep", label: "tok/step", align: "right", format: (row) => fmtNumber(row.tokensPerStep as number, 2) },
+  { key: "tpot", label: "TPOT", align: "right", format: (row) => fmtMs(row.tpot as number | null, 2) },
+  { key: "userTps", label: "单用户 tok/s", align: "right", format: (row) => fmtTps(row.userTps as number | null) },
+  { key: "perGpuTps", label: "每卡 tok/s", align: "right", format: (row) => fmtTps(row.perGpuTps as number | null) },
+  { key: "frontier", label: "前沿" },
+  { key: "status", label: "状态" },
+  { key: "peak", label: "显存", align: "right", format: (row) => fmtBytes(row.peak as number | null) },
+];
+
+function runSpeculative(): void {
+  const points = speculativeSweep(scenario.snapshot, {
+    deviceId: deviceId.value,
+    draftSteps: specK.value,
+    acceptance: specP.value,
+  });
+  specPoints.value = points;
+  specFrontier.value = speculativeFrontier(points);
+  if (points.length === 0) ui.toast("当前模型没有可用投机点");
+}
+
+function solveSpecBatch(): void {
+  const scene = {
+    ...scenario.snapshot,
+    runtime: {
+      ...scenario.snapshot.runtime,
+      includeMtp: true,
+      draftSteps: specK.value,
+      draftAcceptance: specP.value,
+    },
+  };
+  specSolution.value = solveMaxBatchForTpot({
+    scene,
+    deviceId: deviceId.value,
+    targetTpotMs: specTargetTpotMs.value,
+    maxBatch: 256,
+  });
+  if (!specSolution.value) ui.toast("给定 TPOT 下没有可行投机 batch");
+}
+
 function runTab(): void {
   if (tab.value === "hardware") runHardware();
   else if (tab.value === "sequence") runSequence();
   else if (tab.value === "ep") runEp();
   else if (tab.value === "batch") runBatch();
   else if (tab.value === "precision") runPrecision();
+  else if (tab.value === "speculative") runSpeculative();
   else ui.toast("EPLB 为静态负载表，不进入引擎搜索");
 }
 
@@ -432,6 +522,7 @@ function runTab(): void {
       <button :class="{ on: tab === 'ep' }" @click="tab = 'ep'">EP 规模</button>
       <button :class="{ on: tab === 'batch' }" @click="tab = 'batch'">Batch</button>
       <button v-if="showPrecisionTab" :class="{ on: tab === 'precision' }" @click="tab = 'precision'">精度</button>
+      <button :class="{ on: tab === 'speculative' }" @click="tab = 'speculative'">投机 Pareto</button>
       <button :class="{ on: tab === 'eplb' }" @click="tab = 'eplb'">EPLB</button>
     </div>
 
@@ -469,7 +560,69 @@ function runTab(): void {
     </div>
     <div v-if="run.error" class="notice warn" style="margin-bottom: 16px">{{ run.error.code }} · {{ run.error.message }}</div>
 
-    <template v-if="tab !== 'eplb'">
+    <template v-if="tab === 'speculative'">
+      <div class="card" style="margin-bottom: 16px">
+        <div class="card-head">
+          <div>
+            <h2>投机解码 Pareto 与 TPOT 约束</h2>
+            <div class="sub">
+              链式接受 E = 1 + p + ... + p^k；目标模型按 k+1 个验证位置缩放，MTP 每 pass 一次、DSpark 每 block 一轮。
+              当前模型：{{ model?.name ?? "—" }}，MTP/DSpark 层数：{{ model?.mtpLayers ?? 0 }}
+            </div>
+          </div>
+          <button class="primary small" @click="runSpeculative">扫描</button>
+        </div>
+        <div class="form-grid">
+          <label class="field">
+            草稿 tokens k
+            <input v-model.number="specK" type="number" min="1" step="1" />
+          </label>
+          <label class="field">
+            接受率 p（0–1）
+            <input v-model.number="specP" type="number" min="0" max="1" step="0.05" />
+          </label>
+          <label class="field">
+            TPOT 目标（ms）
+            <input v-model.number="specTargetTpotMs" type="number" min="0.1" step="1" />
+          </label>
+          <div class="field">
+            <span>&nbsp;</span>
+            <button class="primary small" @click="solveSpecBatch">约束反解最大 batch</button>
+          </div>
+        </div>
+        <div v-if="specSolution" class="notice" style="margin-top: 10px">
+          <b>最大可行 batch：{{ specSolution.batch }}</b> ·
+          TPOT {{ fmtMs(specSolution.candidate.tpotS, 2) }} ·
+          状态 {{ specSolution.candidate.status }} ·
+          每卡输出 {{ fmtTps(specSolution.candidate.outputTps === null ? null : specSolution.candidate.outputTps / Math.max(1, specSolution.candidate.cards)) }}
+          <span class="sub">（评估 {{ specSolution.evaluated }} 个 batch 点）</span>
+        </div>
+      </div>
+      <div class="grid charts" style="margin-bottom: 16px">
+        <ChartFrame
+          title="投机 Pareto 前沿"
+          subtitle="x=单用户 tok/s，y=每卡输出 tok/s；每个点一个 batch"
+          filename="speculative-pareto"
+        >
+          <SvgPlot
+            v-if="specSeries.some((series) => series.points.length)"
+            :series="specSeries"
+            x-label="单用户 tok/s"
+            y-label="每卡输出 tok/s"
+          />
+          <div v-else class="chart-empty">设置 k / p 后点击“扫描”</div>
+        </ChartFrame>
+      </div>
+      <CostTable
+        title="投机扫描点"
+        :columns="specColumns"
+        :rows="specTableRows"
+        row-key="__id"
+        filename="speculative-sweep"
+      />
+    </template>
+
+    <template v-else-if="tab !== 'eplb'">
       <div class="grid charts">
         <ChartFrame title="TTFT 随扫描变化" :subtitle="xSubtitle" filename="sensitivity-ttft">
           <SvgPlot

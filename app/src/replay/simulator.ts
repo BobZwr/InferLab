@@ -199,8 +199,20 @@ export function simulateReplay(
     );
   }
   const kvFor = (tokens: number): number => {
-    const pKv = kvPerRequestBytes(pPlacement, tokens);
-    const dKv = dPlacement ? kvPerRequestBytes(dPlacement, tokens) : pKv;
+    const pKv = kvPerRequestBytes(
+      pPlacement,
+      tokens,
+      scene.runtime.includeMtp !== false,
+      scene.runtime.sparseKvInt8 === true,
+    );
+    const dKv = dPlacement
+      ? kvPerRequestBytes(
+          dPlacement,
+          tokens,
+          scene.runtime.includeMtp !== false,
+          scene.runtime.sparseKvInt8 === true,
+        )
+      : pKv;
     return Math.max(pKv, dKv);
   };
   // Split replay keeps a single software KV gauge. Use the smaller of the P/D
@@ -310,7 +322,12 @@ export function simulateReplay(
     if (plan.mode === "split") {
       request.state = "transferring";
       // Only the prompt KV exists at handoff; generated-token KV is produced on D.
-      const bytes = kvPerRequestBytes(pPlacement, request.rec.inputTokens);
+      const bytes = kvPerRequestBytes(
+        pPlacement,
+        request.rec.inputTokens,
+        scene.runtime.includeMtp !== false,
+        scene.runtime.sparseKvInt8 === true,
+      );
       const transferS = (bytes / linkBw) * 1000 + pingMs;
       const start = Math.max(now, linkFreeAt);
       linkFreeAt = start + transferS;

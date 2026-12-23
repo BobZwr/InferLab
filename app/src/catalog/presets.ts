@@ -55,6 +55,8 @@ export function buildPreset(id: ScenarioPresetId, base: Scene): Scene {
         continuous: true,
         draftSteps: 0,
         draftAcceptance: 0,
+        includeMtp: true,
+        sparseKvInt8: false,
       },
       slo: { ttftP99Ms: 10_000, itlP99Ms: 80, e2eP99Ms: null },
       pd: {
@@ -89,6 +91,8 @@ export function buildPreset(id: ScenarioPresetId, base: Scene): Scene {
       continuous: true,
       draftSteps: 0,
       draftAcceptance: 0,
+      includeMtp: true,
+      sparseKvInt8: false,
     },
     slo: { ttftP99Ms: 10_000, itlP99Ms: 80, e2eP99Ms: null },
     pd: {

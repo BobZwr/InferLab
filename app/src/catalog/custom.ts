@@ -196,6 +196,7 @@ export function importModelConfig(raw: unknown): ImportModelResult {
           keyWidth: hidden * Math.max(1, hcCount),
           valueWidth: pleEmbedDim,
           ngramHeads,
+          ngramSize,
           ngramVocabBase: numberField(text, ["ngram_vocab_size_base"], 0),
           ngramVocabDivisibleBy: numberField(text, ["make_ngram_vocab_size_divisible_by"], 1),
           ngramDim: pleEmbedDim / ngramHeads,
@@ -227,6 +228,9 @@ export function importModelConfig(raw: unknown): ImportModelResult {
           ),
           compressRatios: numberArrayField(text, "compress_ratios"),
           ...(indexerKvHeadsRaw > 0 ? { indexerKvHeads: indexerKvHeadsRaw } : {}),
+          ...(numberField(text, ["indexer_compress_ratio"], 0) > 0
+            ? { indexerCompressRatio: numberField(text, ["indexer_compress_ratio"], 0) }
+            : {}),
         }
       : undefined;
   const mtpConfig = objectField(text, "mtp");

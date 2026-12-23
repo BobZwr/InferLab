@@ -14,6 +14,8 @@ test.describe("offline single-file build", () => {
     await expect(page.locator(".status-pill")).toContainText(/已完成|搜索中/, { timeout: 25_000 });
     await expect(page.locator(".status-pill")).toContainText("已完成", { timeout: 25_000 });
     await expect(page.locator("table tbody tr").first()).toBeVisible();
+    await expect(page.getByRole("heading", { name: "内存模块：Capacity vs Read" })).toBeVisible();
+    await expect(page.locator(".mem-module-chart .mem-row").first()).toBeVisible();
 
     const pages = [
       ["模型结构", "模型结构"],
@@ -280,3 +282,18 @@ test("mobile layout has no horizontal overflow", async ({ page }) => {
   }
 });
 
+
+test("speculative Pareto tab works offline", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(offlineUrl);
+  await expect(page.locator(".status-pill")).toContainText("已完成", { timeout: 25_000 });
+  await page.getByRole("link", { name: "敏感性扫描", exact: true }).click();
+  await page.getByRole("button", { name: "投机 Pareto", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "投机解码 Pareto 与 TPOT 约束" })).toBeVisible();
+  await page.getByRole("button", { name: "扫描", exact: true }).click();
+  await expect(page.locator("table tbody tr").first()).toBeVisible({ timeout: 20_000 });
+  await page.getByRole("button", { name: "约束反解最大 batch" }).click();
+  await expect(page.getByText(/最大可行 batch|没有可行投机 batch/)).toBeVisible();
+  expect(errors).toEqual([]);
+});

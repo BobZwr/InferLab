@@ -137,7 +137,7 @@
     "官方 config.json（text_config）已核对；Qwen3.5-35B-A3B，40 层，256 专家 top-8 + 1 共享专家。",
     "30 层 linear_attention + 10 层 full_attention；full 层含 attn_output_gate。",
     "权重按官方 checkpoint 张量头核对：35,951,822,704 参数 / 71.90 GB（含 1 层 MTP 0.845B、视觉塔 0.447B、GDN 完整投影与 conv/门控参数）。",
-    "MTP 权重与额外 full-attention KV、视觉塔权重已计入容量；线性层算子为 conv/gate/scan/state 代理，视觉与 MTP 投机成本尚未精确接入。"
+    "GDN 全投影/conv/门控/recurrent、QK norm、MTP 层算子与额外 full-attention KV 已进入 decode 账；视觉编码算子仍未进入 decode 成本，状态 partial。"
   ],
   "maxContext": 262144,
   "vision": {

@@ -1,6 +1,7 @@
 import type { Candidate, RejectionSummary, Scene, ScanCoverage } from "../schema/types";
 import { hashObject } from "../schema/hash";
 import { getDevice, getEfficiency, getModel, getTopology } from "../catalog";
+import { buildMemoryModuleRows } from "../core/memoryModules";
 
 export const APP_VERSION = "1.0.0";
 export const ENGINE_VERSION = "engine-1.0.0";
@@ -130,6 +131,10 @@ export function buildReport(input: ReportInput): Record<string, unknown> {
           peakBytes: selected.peakBytes,
           systemPeakBytes: selected.systemPeakBytes,
           peakBreakdown: selected.peakBreakdown,
+          memoryModules: (() => {
+            const model = getModel(input.scene.modelId);
+            return model ? buildMemoryModuleRows(selected, model) : [];
+          })(),
           prefillMfu: selected.prefillMfu,
           prefillMbu: selected.prefillMbu,
           prefillMcu: selected.prefillMcu,
